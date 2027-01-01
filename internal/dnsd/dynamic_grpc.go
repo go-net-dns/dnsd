@@ -389,6 +389,9 @@ func verifyCertificateAuth(cert *ssh.Certificate, authData *dynamicAuthData) err
 	if !ok {
 		return fmt.Errorf("certificate signer is not a trusted user CA")
 	}
+	if err := checkSignatureAlgorithm(cert.Signature); err != nil {
+		return fmt.Errorf("certificate refused: %w", err)
+	}
 
 	checker := ssh.CertChecker{
 		IsUserAuthority: func(auth ssh.PublicKey) bool {
@@ -483,6 +486,9 @@ func verifyDynamicRequest(req DynamicSubmitRequest, grpcCfg GRPCConfig) error {
 	if err := ssh.Unmarshal(sigRaw, &sig); err != nil {
 		return fmt.Errorf("invalid signature format: %w", err)
 	}
+	if err := checkSignatureAlgorithm(&sig); err != nil {
+		return err
+	}
 
 	if err := verifyKey.Verify([]byte(req.PayloadHCL), &sig); err != nil {
 		return fmt.Errorf("signature verification failed: %w", err)
@@ -532,6 +538,9 @@ func verifySignedString(signed, publicKey, signature64 string, grpcCfg GRPCConfi
 	var sig ssh.Signature
 	if err := ssh.Unmarshal(sigRaw, &sig); err != nil {
 		return fmt.Errorf("invalid signature format: %w", err)
+	}
+	if err := checkSignatureAlgorithm(&sig); err != nil {
+		return err
 	}
 	if err := verifyKey.Verify([]byte(signed), &sig); err != nil {
 		return fmt.Errorf("signature verification failed: %w", err)

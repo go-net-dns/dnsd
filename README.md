@@ -104,6 +104,7 @@ server {
 Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory. An accepted update is on disk before the reply is sent, and updates load at startup in the order they were accepted. If one does not load, `dnsd` does not start and the error names its file. One case needs a restart: a zone outside the ones served at start-up answers `REFUSED` until then.
 A record's label only has to be unique within its own payload: two payloads can both hold `record "api"`, for two zones or to give one name several addresses. A zone can only list records of its own payload, and a zone of the configuration files only records of those files.
 Authentication is done with an SSH signature over the raw HCL payload; the corresponding public key must be present in `authorized_keys_file`, unless the client presents an [SSH certificate](#openpubkeyoidc-style-certificate-auth).
+An RSA key must sign with `rsa-sha2-256` or `rsa-sha2-512` (RFC 8332). `dnsd` refuses the older `ssh-rsa` algorithm, which uses SHA-1, in requests and in the signature of a certificate. **Before upgrading** from a version that accepted it, check that your clients use SHA-2: `dnsctl` does since `v0.0.4`. RSA keys and the `authorized_keys` file stay the same, but a certificate signed with `ssh-rsa` has to be issued again.
 Keys should be stored in a separate `authorized_keys` file (not inline in HCL config).
 `server.grpc` requires `allow` / `deny` (same ACL semantics as other listeners).
 
@@ -252,7 +253,7 @@ SSH user certificate authentication for dynamic/ACME gRPC requests.
 Current behavior:
 
 - trust one or more user CAs via `trusted_user_ca_keys_file`
-- validate submitted SSH user certificates against trusted CAs
+- validate submitted SSH user certificates against trusted CAs, and refuse those signed with `ssh-rsa` (SHA-1)
 - extract email identities from certificate principals / key ID
 - enforce allowlists via `authorized_emails_file` (exact email and domain rules)
 - evaluate optional group expressions from certificate extensions (including OIDC/OpenPubkey-style group keys)
