@@ -295,6 +295,11 @@ type RuntimeConfig struct {
 	ACMETokens     map[string]string // bearer-token → canonical _acme-challenge FQDN
 	ConfigDir      string
 
+	// updateZones holds the zones of the configuration files, the only ones an
+	// update can change. Zones also holds those that updates added below them.
+	// It does not change after loading.
+	updateZones []string
+
 	// unrevoked holds the tokens no longer accepted whose files may still be
 	// on disk, so that their revocation can be tried again. mu guards it.
 	unrevoked map[string]struct{}
@@ -1156,6 +1161,7 @@ func loadConfig(configDir string) (_ *RuntimeConfig, loadErr error) {
 		ACMETXT:        map[string]map[string]struct{}{},
 		ACMETTL:        resolveACMETTL(cfg.Server.ACME),
 		ACMETokens:     acmeTokens,
+		updateZones:    zoneNames(sources[0].Zones),
 	}
 	if len(resolvedGroups) == 0 {
 		return nil, fmt.Errorf("server.dns.upstream requires at least one group with at least one endpoint")
@@ -1172,6 +1178,11 @@ func loadConfig(configDir string) (_ *RuntimeConfig, loadErr error) {
 	for i, source := range sources {
 		updateFile = source.file
 		recordsByID := recordsBySource[i]
+		if i > 0 { // the first source is the configuration files
+			if err := checkUpdateZones(runtime.updateZones, &source); err != nil {
+				return nil, err
+			}
+		}
 		for _, zone := range source.Zones {
 			zoneName := normalizeName(zone.Name)
 			if !slices.Contains(runtime.Zones, zoneName) {

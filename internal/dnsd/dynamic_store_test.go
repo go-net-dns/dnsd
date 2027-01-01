@@ -11,8 +11,9 @@ import (
 func TestSubmitDynamicPayload_PersistsAndAppliesAnswers(t *testing.T) {
 	tmpDir := t.TempDir()
 	cfg := &RuntimeConfig{
-		ConfigDir: tmpDir,
-		Answers:   map[uint16]map[string][]dns.RR{},
+		ConfigDir:   tmpDir,
+		Answers:     map[uint16]map[string][]dns.RR{},
+		updateZones: []string{"example.com."},
 	}
 
 	payload := `

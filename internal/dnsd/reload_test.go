@@ -42,9 +42,9 @@ func TestAcceptedUpdatesLoadAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, update := range []struct{ label, ip, zone string }{
-		{"api", "192.0.2.1", "one.test."},
-		{"api", "192.0.2.2", "two.test."},
-		{"api", "192.0.2.3", "one.test."},
+		{"api", "192.0.2.1", "one.example.com."},
+		{"api", "192.0.2.2", "two.example.com."},
+		{"api", "192.0.2.3", "one.example.com."},
 		// A label and a zone of the configuration files.
 		{"registry", "192.0.2.4", "example.com."},
 	} {
@@ -62,7 +62,7 @@ func TestAcceptedUpdatesLoadAgain(t *testing.T) {
 	if got, want := answerTexts(loaded), answerTexts(live); !reflect.DeepEqual(got, want) {
 		t.Errorf("answers after loading = %q, want %q", got, want)
 	}
-	for name, want := range map[string]int{"api.one.test.": 2, "api.two.test.": 1, "registry.example.com.": 2} {
+	for name, want := range map[string]int{"api.one.example.com.": 2, "api.two.example.com.": 1, "registry.example.com.": 2} {
 		if got := len(loaded.Answers[dns.TypeA][name]); got != want {
 			t.Errorf("%s has %d addresses, want %d", name, got, want)
 		}
