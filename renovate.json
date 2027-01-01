@@ -1,18 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "timezone": "Europe/Paris",
-  "schedule": ["every monday"],
-  "labels": ["dependencies"],
-  "commitMessagePrefix": "chore(deps):",
-
-  "gomod": {
-    "enabled": true
-  },
-
-  "github-actions": {
-    "enabled": true
-  },
+  "extends": ["github>go-net-dns/.github"],
 
   "customManagers": [
     {
@@ -38,8 +26,11 @@
 
   "packageRules": [
     {
-      "matchManagers": ["gomod", "github-actions", "custom.regex"],
-      "groupName": "go-and-actions"
+      "description": "The shared preset keeps the Go toolchain out of groups and automerge for go.mod and workflows; do the same for pkgx.yaml.",
+      "matchManagers": ["custom.regex"],
+      "matchDepNames": ["go"],
+      "automerge": false,
+      "groupName": null
     }
   ]
 }
