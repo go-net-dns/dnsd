@@ -2,7 +2,10 @@ package dnsd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -302,6 +305,64 @@ zone "child.example.com." {
 	if want := []string{"example.com.", "child.example.com."}; !slices.Equal(cfg.Zones, want) {
 		t.Errorf("zones = %q after the same update twice, want %q", cfg.Zones, want)
 	}
+}
+
+// A delegated name that is also served here is answered from its own zone.
+func TestServedChildZoneWinsOverItsDelegation(t *testing.T) {
+	cfg := zoneConfig(t, []string{"example.com.", "sub.example.com."},
+		"sub.example.com. 300 IN NS ns1.sub.example.com.",
+		"www.sub.example.com. 300 IN A 192.0.2.7",
+	)
+	checkLookups(t, cfg, []lookupCase{{name: "child record", qname: "www.sub.example.com.", qtype: dns.TypeA, aa: true,
+		answer: []string{cfg.Answers[dns.TypeA]["www.sub.example.com."][0].String()}}})
+}
+
+func TestDynamicUpdateRefusesBadZoneNames(t *testing.T) {
+	for _, zone := range []string{"", " ", "bad..name"} {
+		cfg := zoneConfig(t, []string{"example.com."})
+		cfg.ConfigDir = t.TempDir()
+		payload := fmt.Sprintf(`
+record "web" {
+  type = "A"
+  ip   = "192.0.2.10"
+}
+zone %q {
+  records = ["web"]
+}
+`, zone)
+		_, _, err := submitDynamicPayload(cfg, payload)
+		if err == nil || !strings.Contains(err.Error(), "zone name is not valid") {
+			t.Errorf("zone %q: error = %v, want the zone name refused", zone, err)
+		}
+		if want := []string{"example.com."}; !slices.Equal(cfg.Zones, want) {
+			t.Errorf("zone %q: zones = %q, want %q", zone, cfg.Zones, want)
+		}
+		if stored, err := loadDynamicConfigs(cfg.ConfigDir); err != nil || len(stored) != 0 {
+			t.Errorf("zone %q: %d stored updates, error %v, want none", zone, len(stored), err)
+		}
+	}
+}
+
+// A loaded zone exists even when it holds no record, and so do the names
+// between it and the zone above.
+func TestLoadedZoneWithoutRecordsExists(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata/config_full")); err != nil {
+		t.Fatal(err)
+	}
+	zones := []byte("zone \"empty.test.\" {\n  records = []\n}\nzone \"child.between.empty.test.\" {\n  records = []\n}\n")
+	if err := os.WriteFile(filepath.Join(dir, "empty.hcl"), zones, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLookups(t, cfg, []lookupCase{
+		{name: "top", qname: "empty.test.", qtype: dns.TypeA, aa: true},
+		{name: "above the child zone", qname: "between.empty.test.", qtype: dns.TypeA, aa: true},
+		{name: "below", qname: "www.empty.test.", qtype: dns.TypeA, rcode: dns.RcodeNameError, aa: true},
+	})
 }
 
 func BenchmarkLookup(b *testing.B) {

@@ -99,6 +99,10 @@ func validateDynamicPartial(partial *PartialConfig) error {
 	}
 
 	for _, zone := range partial.Zones {
+		// An empty name would read as the root zone.
+		if _, ok := dns.IsDomainName(strings.TrimSpace(zone.Name)); !ok {
+			return fmt.Errorf("dynamic payload zone name is not valid: %q", zone.Name)
+		}
 		for _, ref := range zone.Records {
 			if _, ok := recordsByID[ref]; !ok {
 				return fmt.Errorf("dynamic payload zone %s references unknown record id: %s", zone.Name, ref)
