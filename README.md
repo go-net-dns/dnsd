@@ -129,6 +129,10 @@ Entries accept CIDR prefixes or single IPv4/IPv6 addresses. `allow` and `deny` m
 
 AXFR and IXFR are served over TCP. IXFR currently falls back to a full zone transfer when the client serial is older than the current SOA serial, and returns the current SOA only when no change is needed.
 
+Answers holding records of a served zone carry the authoritative answer (`AA`) bit. Delegations to a zone served elsewhere, their glue, and empty answers do not.
+
+Upstreams are asked only for the addresses of SRV targets, and probed for readiness. Client queries for other names are not forwarded to them.
+
 `endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`.
 You can optionally set `endpoint.port` to override the resolver port for all expanded nameservers.
 

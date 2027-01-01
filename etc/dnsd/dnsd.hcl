@@ -29,8 +29,9 @@ server {
       }
     }
 
-    // Recursive upstreams used to resolve names not served locally
-    // (e.g. SRV additional-section lookups).
+    // Recursive upstreams, asked only for the addresses of SRV targets (the
+    // additional section) and probed for the readiness endpoint. Client
+    // queries for names outside the zones below are not forwarded to them.
     upstream {
       keepalive {
         interval_seconds = 5
