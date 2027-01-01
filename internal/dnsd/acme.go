@@ -385,8 +385,9 @@ func startACMEServer(runtime *RuntimeConfig, cfg *ACMEConfig, errCh chan<- error
 		}
 		baseHandler.ServeHTTP(w, r)
 	}))
+	serve := listenAndServe
 	go func() {
-		errCh <- server.ListenAndServe()
+		errCh <- serve(server)
 	}()
 	return nil
 }

@@ -18,6 +18,10 @@ const (
 // time to answer it. A variable so that tests need not wait for it.
 var httpExchangeTimeout = 10 * time.Second
 
+// listenAndServe runs a server. A variable so that tests can call its handler
+// with a remote address that no TCP connection would give.
+var listenAndServe = (*http.Server).ListenAndServe
+
 // newHTTPServer returns a server that does not let a client hold a connection
 // open by sending, or reading, slowly. net/http sets no time limit by itself.
 func newHTTPServer(addr string, handler http.Handler) *http.Server {

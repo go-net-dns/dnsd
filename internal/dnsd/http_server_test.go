@@ -1,13 +1,18 @@
 package dnsd
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 )
 
 // A request that never ends must not hold its connection open, on any of the
@@ -67,6 +72,51 @@ func dialListener(t *testing.T, port uint16, errCh <-chan error) net.Conn {
 		if time.Now().After(deadline) {
 			t.Fatalf("the server did not start: %v", err)
 		}
+	}
+}
+
+// The ACME listener answers only the addresses its access list allows, and the
+// log tells a refused address from one it could not read.
+func TestACMEListenerAccessList(t *testing.T) {
+	servers := make(chan *http.Server, 1)
+	oldServe := listenAndServe
+	listenAndServe = func(s *http.Server) error {
+		servers <- s
+		return http.ErrServerClosed
+	}
+	var logs bytes.Buffer
+	oldLog := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { listenAndServe, log.Logger = oldServe, oldLog })
+
+	cfg := &ACMEConfig{Addr: "127.0.0.1", Port: 8053, Allow: []string{"127.0.0.1"}, Deny: []string{}}
+	if err := startACMEServer(acmeTestRuntime(), cfg, make(chan error, 1)); err != nil {
+		t.Fatal(err)
+	}
+	handler := (<-servers).Handler
+
+	for _, tc := range []struct {
+		remote string
+		code   int
+		log    string
+	}{
+		{"127.0.0.1:4000", http.StatusOK, ""},
+		{"192.0.2.1:4000", http.StatusForbidden, "acme request refused by acl"},
+		{"not-an-address", http.StatusForbidden, "acme acl evaluation failed"},
+	} {
+		t.Run(tc.remote, func(t *testing.T) {
+			logs.Reset()
+			r := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+			r.RemoteAddr = tc.remote
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.code {
+				t.Errorf("status = %d, want %d", w.Code, tc.code)
+			}
+			if got := logs.String(); !strings.Contains(got, tc.log) || (tc.log == "" && got != "") {
+				t.Errorf("log = %q, want %q", got, tc.log)
+			}
+		})
 	}
 }
 
