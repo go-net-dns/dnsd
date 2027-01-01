@@ -115,10 +115,7 @@ func startHealthServer(runtime *RuntimeConfig, cfg *HealthConfig, errCh chan<- e
 	if err != nil {
 		return err
 	}
-	server := &http.Server{
-		Addr:    addr,
-		Handler: newHealthHTTPHandler(runtime, readinessPath, livenessPath, acl),
-	}
+	server := newHTTPServer(addr, newHealthHTTPHandler(runtime, readinessPath, livenessPath, acl))
 
 	logger.Info().
 		Str("addr", addr).

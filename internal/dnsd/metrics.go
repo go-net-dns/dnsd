@@ -144,7 +144,7 @@ func startMetricsServer(cfg *MetricsConfig, errCh chan<- error) error {
 		}
 		promhttp.Handler().ServeHTTP(w, r)
 	}))
-	server := &http.Server{Addr: addr, Handler: mux}
+	server := newHTTPServer(addr, mux)
 
 	logger.Info().
 		Str("addr", addr).
