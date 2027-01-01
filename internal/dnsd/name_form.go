@@ -1,5 +1,11 @@
 package dnsd
 
+import (
+	"strings"
+
+	"github.com/miekg/dns"
+)
+
 // receivedForm writes a name the way the DNS library writes a name it received,
 // in lower case, so that one name has one spelling and can be compared as text.
 //
@@ -48,6 +54,12 @@ func plainLowerCase(name string) bool {
 		}
 	}
 	return true
+}
+
+// endsWithQuotedDot reports whether the final dot of a name belongs to its last
+// label, as in "a\.", instead of completing the name.
+func endsWithQuotedDot(name string) bool {
+	return strings.HasSuffix(name, ".") && !dns.IsFqdn(receivedForm(name))
 }
 
 // labelByte reads the first byte of a label's text, and how many characters

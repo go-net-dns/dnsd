@@ -47,6 +47,14 @@ func TestReceivedFormKeepsALoneBackslash(t *testing.T) {
 	}
 }
 
+// Every question is normalised, and most names have nothing to change.
+func TestReceivedFormKeepsAPlainName(t *testing.T) {
+	name := "www.example.com."
+	if allocs := testing.AllocsPerRun(100, func() { receivedForm(name) }); allocs != 0 {
+		t.Errorf("a plain name costs %v allocations, want none", allocs)
+	}
+}
+
 func TestFQDNInZoneReadsEscapedDots(t *testing.T) {
 	for _, tt := range []struct{ name, want string }{
 		{`a\.`, `a\..example.com.`},

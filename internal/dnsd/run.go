@@ -367,7 +367,10 @@ func fqdnInZone(name string, zone string) string {
 	if trimmed == "" || trimmed == "@" {
 		return normalizeName(zone)
 	}
-	if dns.IsFqdn(receivedForm(trimmed)) {
+	if endsWithQuotedDot(trimmed) {
+		return normalizeName(trimmed + "." + strings.TrimSuffix(zone, "."))
+	}
+	if strings.HasSuffix(trimmed, ".") {
 		return normalizeName(trimmed)
 	}
 	return normalizeName(trimmed + "." + strings.TrimSuffix(zone, "."))
