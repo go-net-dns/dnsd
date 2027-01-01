@@ -290,6 +290,10 @@ type RuntimeConfig struct {
 	ACMETTL        uint32
 	ACMETokens     map[string]string // bearer-token → canonical _acme-challenge FQDN
 	ConfigDir      string
+
+	// names counts, for each name that exists, the additions at or below it,
+	// so that a missing name is told without reading every record.
+	names map[string]int
 }
 
 type KeepaliveRuntimeConfig struct {
@@ -1141,6 +1145,7 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 	for _, zone := range cfg.Zones {
 		zoneName := normalizeName(zone.Name)
 		runtime.Zones = append(runtime.Zones, zoneName)
+		runtime.addNameLocked(zoneName)
 
 		for _, ref := range zone.Records {
 			rec, ok := recordsByID[ref]
@@ -1425,10 +1430,9 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 			Int("questions", len(r.Question)).
 			Msg("dns query")
 		// The reply is authoritative when every question is answered from the
-		// authoritative data of a served zone. An empty answer is not marked: it
-		// does not yet tell a missing name, or an alias, from a missing type.
-		// Nor is any class but IN: a reply to QCLASS=* can never be
-		// authoritative (RFC 1034, section 3.7.1), and every zone here is IN.
+		// authoritative data of a served zone. No class but IN is: a reply to
+		// QCLASS=* can never be authoritative (RFC 1034, section 3.7.1), and
+		// every zone here is IN.
 		authoritative := len(r.Question) > 0
 		for _, q := range r.Question {
 			observeDNSQuestion(q.Qtype)
@@ -1439,26 +1443,22 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 				Str("type", dns.TypeToString[q.Qtype]).
 				Msg("dns question")
 			cfg.mu.RLock()
-			recordsByName, ok := cfg.Answers[q.Qtype]
-			var answers []dns.RR
-			if ok {
-				if existing, exists := recordsByName[questionName]; exists {
-					answers = make([]dns.RR, len(existing))
-					copy(answers, existing)
-				}
+			var reply lookupReply
+			if q.Qclass == dns.ClassINET {
+				reply = cfg.lookupLocked(questionName, q.Qtype)
+			} else {
+				reply.answer = cfg.recordsLocked(questionName, questionName, q.Qtype)
 			}
-			if q.Qtype == dns.TypeTXT {
-				if acmeValues, exists := cfg.ACMETXT[questionName]; exists {
-					for value := range acmeValues {
-						answers = append(answers, &dns.TXT{Hdr: dns.RR_Header{Name: questionName, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: cfg.ACMETTL}, Txt: []string{value}})
-					}
-				}
-			}
-			authoritative = authoritative && len(answers) > 0 && q.Qclass == dns.ClassINET && cfg.isAuthoritativeForLocked(questionName)
 			cfg.mu.RUnlock()
-			if len(answers) > 0 {
+			authoritative = authoritative && reply.authoritative
+			if reply.rcode != dns.RcodeSuccess {
+				m.Rcode = reply.rcode
+			}
+			m.Ns = append(m.Ns, reply.authority...)
+			m.Extra = append(m.Extra, reply.additional...)
+			if answers := reply.answer; len(answers) > 0 {
 				for _, rr := range answers {
-					m.Answer = append(m.Answer, dns.Copy(rr))
+					m.Answer = append(m.Answer, rr)
 					logger.Info().Str("rr", rr.String()).Msg("dns answer")
 				}
 				// Populate Additional section for SRV targets

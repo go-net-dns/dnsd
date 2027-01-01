@@ -27,9 +27,8 @@ func authorityConfig(t *testing.T) *RuntimeConfig {
 		rr := mustRR(t, text)
 		appendAnswer(cfg, rr.Header().Rrtype, rr.Header().Name, rr)
 	}
-	cfg.ACMETXT = map[string]map[string]struct{}{
-		"_acme-challenge.www.example.com.": {"token": {}},
-	}
+	cfg.ACMETXT = map[string]map[string]struct{}{}
+	cfg.presentACMETXT("_acme-challenge.www.example.com.", "token")
 	return cfg
 }
 
@@ -48,6 +47,12 @@ func ask(t *testing.T, cfg *RuntimeConfig, questions ...dns.Question) *dns.Msg {
 		local:  &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: 53},
 		remote: &net.UDPAddr{IP: net.ParseIP("192.0.2.44"), Port: 50000},
 	}
+	// A question must never stop the server.
+	defer func() {
+		if reason := recover(); reason != nil {
+			t.Fatalf("the query handler panicked: %v", reason)
+		}
+	}()
 	handler(writer, msg)
 	if writer.msg == nil {
 		t.Fatal("expected a DNS response")
@@ -74,12 +79,14 @@ func TestAnswersCarryTheAuthoritativeBit(t *testing.T) {
 		{"record of a served child", []dns.Question{in("www.served.example.com.", dns.TypeA)}, 1, true},
 		{"two records of a zone", []dns.Question{in("www.example.com.", dns.TypeA), in("example.com.", dns.TypeNS)}, 2, true},
 
-		{"NS at a delegation", []dns.Question{in("sub.example.com.", dns.TypeNS)}, 1, false},
-		{"glue under a delegation", []dns.Question{in("ns.sub.example.com.", dns.TypeA)}, 1, false},
+		{"address of an alias", []dns.Question{in("alias.example.com.", dns.TypeA)}, 2, true},
+		{"missing type", []dns.Question{in("www.example.com.", dns.TypeAAAA)}, 0, true},
+		{"missing name", []dns.Question{in("missing.example.com.", dns.TypeA)}, 0, true},
+
+		{"NS at a delegation", []dns.Question{in("sub.example.com.", dns.TypeNS)}, 0, false},
+		{"glue under a delegation", []dns.Question{in("ns.sub.example.com.", dns.TypeA)}, 0, false},
 		{"record outside every zone", []dns.Question{in("www.example.org.", dns.TypeA)}, 1, false},
 		{"escaped dot is not a boundary", []dns.Question{in(`a\.example.com.`, dns.TypeA)}, 1, false},
-		{"address of an alias", []dns.Question{in("alias.example.com.", dns.TypeA)}, 0, false},
-		{"missing name", []dns.Question{in("missing.example.com.", dns.TypeA)}, 0, false},
 		{"any class", []dns.Question{{Name: "www.example.com.", Qtype: dns.TypeA, Qclass: dns.ClassANY}}, 1, false},
 		{"unknown name second", []dns.Question{in("www.example.com.", dns.TypeA), in("www.example.org.", dns.TypeA)}, 2, false},
 		{"unknown name first", []dns.Question{in("www.example.org.", dns.TypeA), in("www.example.com.", dns.TypeA)}, 2, false},

@@ -129,9 +129,30 @@ Entries accept CIDR prefixes or single IPv4/IPv6 addresses. `allow` and `deny` m
 
 AXFR and IXFR are served over TCP. IXFR currently falls back to a full zone transfer when the client serial is older than the current SOA serial, and returns the current SOA only when no change is needed.
 
-Answers holding records of a served zone carry the authoritative answer (`AA`) bit. Delegations to a zone served elsewhere, their glue, and empty answers do not.
+### Answers
 
-Upstreams are asked only for the addresses of SRV targets, and probed for readiness. Client queries for other names are not forwarded to them.
+For a name in a served zone:
+
+- **The name has the requested type**: the records, with the authoritative answer (`AA`) bit.
+- **The name exists without that type**: an empty `NOERROR` answer, with `AA`. A name that only has names below it exists too.
+- **The name does not exist**: `NXDOMAIN`, with `AA`.
+- **The name is an alias (`CNAME`)**: the alias, then the records of its target when a served zone holds them. At most 8 aliases are followed.
+- **The name is delegated to another server**: a referral without `AA`, holding the `NS` records and the addresses known for these servers.
+
+Empty and `NXDOMAIN` answers carry the `SOA` record of the zone, which lets resolvers cache them (RFC 2308). Its TTL is the lower of the record's own TTL and its `minimum` field. Without `minimum`, that TTL is 0. A zone without an `SOA` record answers without one. In both cases these answers are not cached.
+
+A record named `*` answers for the names that do not exist below its parent (RFC 4592). It never answers for a name that exists, even when that name lacks the requested type.
+
+A query of type `ANY` gets an empty answer.
+
+**Before upgrading** from a version that answered every missing name with an empty `NOERROR`, check two kinds of records:
+
+- **`*` records**: they only matched the literal name `*`. They now answer for missing names.
+- **`NS` records below the top of a zone**: `dnsd` used to answer with the records it held at or below such a name. It now sends a referral instead, which hides them, ACME challenges included. If this server is meant to answer for these names, remove the `NS` records, or declare the name as a zone of its own and move its records there.
+
+### Upstreams
+
+Upstreams are asked only for the IPv4 addresses of SRV targets that have no local `A` record. They are also probed, for the readiness endpoint and to skip the ones that do not respond. Client queries for other names are not forwarded to them.
 
 `endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`.
 You can optionally set `endpoint.port` to override the resolver port for all expanded nameservers.

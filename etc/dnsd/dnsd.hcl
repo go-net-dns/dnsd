@@ -29,9 +29,11 @@ server {
       }
     }
 
-    // Recursive upstreams, asked only for the addresses of SRV targets (the
-    // additional section) and probed for the readiness endpoint. Client
-    // queries for names outside the zones below are not forwarded to them.
+    // Recursive upstreams, asked only for the IPv4 addresses of SRV targets
+    // that have no local A record (the additional section). They are also
+    // probed, for the readiness endpoint and to skip the ones that do not
+    // respond. Client queries for names outside the zones below are not
+    // forwarded to them.
     upstream {
       keepalive {
         interval_seconds = 5
