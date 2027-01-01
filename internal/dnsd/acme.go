@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-net-dns/libdnsd"
 	"github.com/miekg/dns"
-	"github.com/nano-container-linux/libdnsd"
 	"github.com/rs/zerolog/log"
 )
 
@@ -106,6 +106,7 @@ func (cfg *RuntimeConfig) presentACMETXT(owner string, value string) {
 	defer cfg.mu.Unlock()
 	if _, ok := cfg.ACMETXT[owner]; !ok {
 		cfg.ACMETXT[owner] = map[string]struct{}{}
+		cfg.addNameLocked(owner)
 	}
 	cfg.ACMETXT[owner][value] = struct{}{}
 }
@@ -121,6 +122,7 @@ func (cfg *RuntimeConfig) cleanupACMETXT(owner string, value string) {
 	delete(values, value)
 	if len(values) == 0 {
 		delete(cfg.ACMETXT, owner)
+		cfg.removeNameLocked(owner)
 	}
 }
 

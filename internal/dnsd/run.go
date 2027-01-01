@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -290,6 +291,10 @@ type RuntimeConfig struct {
 	ACMETTL        uint32
 	ACMETokens     map[string]string // bearer-token → canonical _acme-challenge FQDN
 	ConfigDir      string
+
+	// names counts, for each name that exists, the additions at or below it,
+	// so that a missing name is told without reading every record.
+	names map[string]int
 }
 
 type KeepaliveRuntimeConfig struct {
@@ -972,6 +977,9 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A record id names a record within one source: the configuration files
+	// together, or one dynamic update, as when the update was accepted.
+	sources := append([]PartialConfig{{Records: merged.Records, Zones: merged.Zones}}, dynamicPartials...)
 	for _, partial := range dynamicPartials {
 		if len(partial.Servers) > 0 {
 			return nil, fmt.Errorf("dynamic config files in dyndns must not contain server blocks")
@@ -996,15 +1004,19 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 		return nil, fmt.Errorf("no record blocks defined")
 	}
 
-	recordsByID := make(map[string]RecordConfig, len(cfg.Records))
-	for _, rec := range cfg.Records {
-		if rec.ID == "" {
-			return nil, fmt.Errorf("record id cannot be empty")
+	recordsBySource := make([]map[string]RecordConfig, len(sources))
+	for i, source := range sources {
+		recordsByID := make(map[string]RecordConfig, len(source.Records))
+		for _, rec := range source.Records {
+			if rec.ID == "" {
+				return nil, fmt.Errorf("record id cannot be empty")
+			}
+			if _, exists := recordsByID[rec.ID]; exists {
+				return nil, fmt.Errorf("duplicate record id: %s", rec.ID)
+			}
+			recordsByID[rec.ID] = rec
 		}
-		if _, exists := recordsByID[rec.ID]; exists {
-			return nil, fmt.Errorf("duplicate record id: %s", rec.ID)
-		}
-		recordsByID[rec.ID] = rec
+		recordsBySource[i] = recordsByID
 	}
 
 	// Build resolved upstream groups sorted by weight (ascending = highest priority)
@@ -1138,18 +1150,24 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 		}
 	}
 
-	for _, zone := range cfg.Zones {
-		zoneName := normalizeName(zone.Name)
-		runtime.Zones = append(runtime.Zones, zoneName)
-
-		for _, ref := range zone.Records {
-			rec, ok := recordsByID[ref]
-			if !ok {
-				return nil, fmt.Errorf("zone %s references unknown record id: %s", zone.Name, ref)
+	for i, source := range sources {
+		recordsByID := recordsBySource[i]
+		for _, zone := range source.Zones {
+			zoneName := normalizeName(zone.Name)
+			if !slices.Contains(runtime.Zones, zoneName) {
+				runtime.Zones = append(runtime.Zones, zoneName)
 			}
+			runtime.addNameLocked(zoneName)
 
-			if err := addRecordAnswers(runtime, rec, zoneName); err != nil {
-				return nil, err
+			for _, ref := range zone.Records {
+				rec, ok := recordsByID[ref]
+				if !ok {
+					return nil, fmt.Errorf("zone %s references unknown record id: %s", zone.Name, ref)
+				}
+
+				if err := addRecordAnswers(runtime, rec, zoneName); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -1424,6 +1442,11 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 			Str("remote", w.RemoteAddr().String()).
 			Int("questions", len(r.Question)).
 			Msg("dns query")
+		// The reply is authoritative when every question is answered from the
+		// authoritative data of a served zone. No class but IN is: a reply to
+		// QCLASS=* can never be authoritative (RFC 1034, section 3.7.1), and
+		// every zone here is IN.
+		authoritative := len(r.Question) > 0
 		for _, q := range r.Question {
 			observeDNSQuestion(q.Qtype)
 			questionName := normalizeName(q.Name)
@@ -1433,25 +1456,22 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 				Str("type", dns.TypeToString[q.Qtype]).
 				Msg("dns question")
 			cfg.mu.RLock()
-			recordsByName, ok := cfg.Answers[q.Qtype]
-			var answers []dns.RR
-			if ok {
-				if existing, exists := recordsByName[questionName]; exists {
-					answers = make([]dns.RR, len(existing))
-					copy(answers, existing)
-				}
-			}
-			if q.Qtype == dns.TypeTXT {
-				if acmeValues, exists := cfg.ACMETXT[questionName]; exists {
-					for value := range acmeValues {
-						answers = append(answers, &dns.TXT{Hdr: dns.RR_Header{Name: questionName, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: cfg.ACMETTL}, Txt: []string{value}})
-					}
-				}
+			var reply lookupReply
+			if q.Qclass == dns.ClassINET {
+				reply = cfg.lookupLocked(questionName, q.Qtype)
+			} else {
+				reply.answer = cfg.recordsLocked(questionName, questionName, q.Qtype)
 			}
 			cfg.mu.RUnlock()
-			if len(answers) > 0 {
+			authoritative = authoritative && reply.authoritative
+			if reply.rcode != dns.RcodeSuccess {
+				m.Rcode = reply.rcode
+			}
+			m.Ns = append(m.Ns, reply.authority...)
+			m.Extra = append(m.Extra, reply.additional...)
+			if answers := reply.answer; len(answers) > 0 {
 				for _, rr := range answers {
-					m.Answer = append(m.Answer, dns.Copy(rr))
+					m.Answer = append(m.Answer, rr)
 					logger.Info().Str("rr", rr.String()).Msg("dns answer")
 				}
 				// Populate Additional section for SRV targets
@@ -1474,6 +1494,7 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 				}
 			}
 		}
+		m.Authoritative = authoritative
 		writeDNSReply(w, m)
 		logger.Info().
 			Int("answer_count", len(m.Answer)).

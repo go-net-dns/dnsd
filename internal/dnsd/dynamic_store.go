@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -98,6 +99,10 @@ func validateDynamicPartial(partial *PartialConfig) error {
 	}
 
 	for _, zone := range partial.Zones {
+		// An empty name would read as the root zone.
+		if _, ok := dns.IsDomainName(strings.TrimSpace(zone.Name)); !ok {
+			return fmt.Errorf("dynamic payload zone name is not valid: %q", zone.Name)
+		}
 		for _, ref := range zone.Records {
 			if _, ok := recordsByID[ref]; !ok {
 				return fmt.Errorf("dynamic payload zone %s references unknown record id: %s", zone.Name, ref)
@@ -176,6 +181,15 @@ func submitDynamicPayload(cfg *RuntimeConfig, payloadHCL string) (string, string
 		}
 		for owner, rrs := range byName {
 			cfg.Answers[qtype][owner] = append(cfg.Answers[qtype][owner], rrs...)
+			cfg.addNameLocked(owner)
+		}
+	}
+	// As after a restart: without this, the NS records at the top of a new
+	// child zone would read as a delegation to other servers.
+	for _, zone := range partial.Zones {
+		if name := normalizeName(zone.Name); !slices.Contains(cfg.Zones, name) {
+			cfg.Zones = append(cfg.Zones, name)
+			cfg.addNameLocked(name)
 		}
 	}
 
