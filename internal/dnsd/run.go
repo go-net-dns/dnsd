@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -976,6 +977,9 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A record id names a record within one source: the configuration files
+	// together, or one dynamic update, as when the update was accepted.
+	sources := append([]PartialConfig{{Records: merged.Records, Zones: merged.Zones}}, dynamicPartials...)
 	for _, partial := range dynamicPartials {
 		if len(partial.Servers) > 0 {
 			return nil, fmt.Errorf("dynamic config files in dyndns must not contain server blocks")
@@ -1000,15 +1004,19 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 		return nil, fmt.Errorf("no record blocks defined")
 	}
 
-	recordsByID := make(map[string]RecordConfig, len(cfg.Records))
-	for _, rec := range cfg.Records {
-		if rec.ID == "" {
-			return nil, fmt.Errorf("record id cannot be empty")
+	recordsBySource := make([]map[string]RecordConfig, len(sources))
+	for i, source := range sources {
+		recordsByID := make(map[string]RecordConfig, len(source.Records))
+		for _, rec := range source.Records {
+			if rec.ID == "" {
+				return nil, fmt.Errorf("record id cannot be empty")
+			}
+			if _, exists := recordsByID[rec.ID]; exists {
+				return nil, fmt.Errorf("duplicate record id: %s", rec.ID)
+			}
+			recordsByID[rec.ID] = rec
 		}
-		if _, exists := recordsByID[rec.ID]; exists {
-			return nil, fmt.Errorf("duplicate record id: %s", rec.ID)
-		}
-		recordsByID[rec.ID] = rec
+		recordsBySource[i] = recordsByID
 	}
 
 	// Build resolved upstream groups sorted by weight (ascending = highest priority)
@@ -1142,19 +1150,24 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 		}
 	}
 
-	for _, zone := range cfg.Zones {
-		zoneName := normalizeName(zone.Name)
-		runtime.Zones = append(runtime.Zones, zoneName)
-		runtime.addNameLocked(zoneName)
-
-		for _, ref := range zone.Records {
-			rec, ok := recordsByID[ref]
-			if !ok {
-				return nil, fmt.Errorf("zone %s references unknown record id: %s", zone.Name, ref)
+	for i, source := range sources {
+		recordsByID := recordsBySource[i]
+		for _, zone := range source.Zones {
+			zoneName := normalizeName(zone.Name)
+			if !slices.Contains(runtime.Zones, zoneName) {
+				runtime.Zones = append(runtime.Zones, zoneName)
 			}
+			runtime.addNameLocked(zoneName)
 
-			if err := addRecordAnswers(runtime, rec, zoneName); err != nil {
-				return nil, err
+			for _, ref := range zone.Records {
+				rec, ok := recordsByID[ref]
+				if !ok {
+					return nil, fmt.Errorf("zone %s references unknown record id: %s", zone.Name, ref)
+				}
+
+				if err := addRecordAnswers(runtime, rec, zoneName); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
