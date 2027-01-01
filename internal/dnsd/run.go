@@ -1424,6 +1424,12 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 			Str("remote", w.RemoteAddr().String()).
 			Int("questions", len(r.Question)).
 			Msg("dns query")
+		// The reply is authoritative when every question is answered from the
+		// authoritative data of a served zone. An empty answer is not marked: it
+		// does not yet tell a missing name, or an alias, from a missing type.
+		// Nor is any class but IN: a reply to QCLASS=* can never be
+		// authoritative (RFC 1034, section 3.7.1), and every zone here is IN.
+		authoritative := len(r.Question) > 0
 		for _, q := range r.Question {
 			observeDNSQuestion(q.Qtype)
 			questionName := normalizeName(q.Name)
@@ -1448,6 +1454,7 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 					}
 				}
 			}
+			authoritative = authoritative && len(answers) > 0 && q.Qclass == dns.ClassINET && cfg.isAuthoritativeForLocked(questionName)
 			cfg.mu.RUnlock()
 			if len(answers) > 0 {
 				for _, rr := range answers {
@@ -1474,6 +1481,7 @@ func handleQueries(cfg *RuntimeConfig, bind ListenBind) dns.HandlerFunc {
 				}
 			}
 		}
+		m.Authoritative = authoritative
 		writeDNSReply(w, m)
 		logger.Info().
 			Int("answer_count", len(m.Answer)).
