@@ -204,6 +204,10 @@ func submitDynamicPayload(cfg *RuntimeConfig, payloadHCL string) (string, string
 		return "", "", err
 	}
 
+	if err := checkUpdateZones(cfg.updateZones, partial); err != nil {
+		return "", "", err
+	}
+
 	// Updates are applied in the order of their files, which is the order they
 	// load in. DNS queries do not wait for the disk: they only take cfg.mu.
 	cfg.storeMu.Lock()

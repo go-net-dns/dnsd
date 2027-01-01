@@ -68,7 +68,7 @@ func TestConcurrentUpdatesKeepTheirOrder(t *testing.T) {
 func TestUpdateFollowsTheStoredOnes(t *testing.T) {
 	dir := t.TempDir()
 	storeUpdate(t, dir, "9000000000000000000.hcl.b64", addressUpdate("192.0.2.1"))
-	cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}}
+	cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}, updateZones: []string{"example.com."}}
 	for _, want := range []string{"9000000000000000001", "9000000000000000002"} {
 		id, path, err := submitDynamicPayload(cfg, addressUpdate("192.0.2.2"))
 		if err != nil {
@@ -83,7 +83,7 @@ func TestUpdateFollowsTheStoredOnes(t *testing.T) {
 // A reader never sees a part of an update.
 func TestUpdateFileAppearsWhole(t *testing.T) {
 	dir := t.TempDir()
-	cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}}
+	cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}, updateZones: []string{"example.com."}}
 	payload := addressUpdate("192.0.2.1") + "# " + strings.Repeat("x", 1<<20) + "\n"
 	want := base64.StdEncoding.EncodedLen(len(payload))
 

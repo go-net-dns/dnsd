@@ -227,7 +227,7 @@ func entriesNamed(t *testing.T, names []string) []os.DirEntry {
 func TestUpdateNotStored(t *testing.T) {
 	submit := func(t *testing.T, dir string) error {
 		t.Helper()
-		cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}}
+		cfg := &RuntimeConfig{ConfigDir: dir, Answers: map[uint16]map[string][]dns.RR{}, updateZones: []string{"example.com."}}
 		_, _, err := submitDynamicPayload(cfg, addressUpdate("192.0.2.1"))
 		if len(cfg.Answers[dns.TypeA]) != 0 {
 			t.Errorf("answers = %v, want none", cfg.Answers)

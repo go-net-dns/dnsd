@@ -101,7 +101,8 @@ server {
 }
 ```
 
-Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory. An accepted update is on disk before the reply is sent, and updates load at startup in the order they were accepted. If one does not load, `dnsd` does not start and the error names its file. One case needs a restart: a zone outside the ones served at start-up answers `REFUSED` until then.
+Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory. An accepted update is on disk before the reply is sent, and updates load at startup in the order they were accepted. If one does not load, `dnsd` does not start and the error names its file.
+An update can only change the zones declared in the configuration files, or zones below them: any other zone is refused, and so is a record whose label is a full name (ending with a dot) outside them. **Before upgrading**, check the updates already stored: if one holds such a zone or record, `dnsd` does not start and the error names its file. Declare the zone in the configuration files, or remove that file. The same happens if you later remove a zone from the configuration files while stored updates still use it.
 A record's label only has to be unique within its own payload: two payloads can both hold `record "api"`, for two zones or to give one name several addresses. A zone can only list records of its own payload, and a zone of the configuration files only records of those files.
 Authentication is done with an SSH signature over the raw HCL payload; the corresponding public key must be present in `authorized_keys_file`, unless the client presents an [SSH certificate](#openpubkeyoidc-style-certificate-auth).
 Keys should be stored in a separate `authorized_keys` file (not inline in HCL config).

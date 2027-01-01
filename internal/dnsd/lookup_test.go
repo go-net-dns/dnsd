@@ -18,6 +18,7 @@ func zoneConfig(t testing.TB, zones []string, records ...string) *RuntimeConfig 
 	cfg := newTestRuntimeConfig()
 	for _, zone := range zones {
 		cfg.Zones = append(cfg.Zones, zone)
+		cfg.updateZones = append(cfg.updateZones, zone)
 		cfg.addNameLocked(zone)
 	}
 	for _, text := range records {
