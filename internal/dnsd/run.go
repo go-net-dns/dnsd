@@ -295,6 +295,10 @@ type RuntimeConfig struct {
 	ACMETokens     map[string]string // bearer-token → canonical _acme-challenge FQDN
 	ConfigDir      string
 
+	// unrevoked holds the tokens no longer accepted whose files may still be
+	// on disk, so that their revocation can be tried again. storeMu guards it.
+	unrevoked map[string]struct{}
+
 	// names counts, for each name that exists, the additions at or below it,
 	// so that a missing name is told without reading every record.
 	names map[string]int

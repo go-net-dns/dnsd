@@ -333,6 +333,67 @@ func TestTokenStorageSyncs(t *testing.T) {
 	})
 }
 
+// A revocation that failed can be tried again until the token is off the disk.
+func TestRevokeTokenAgain(t *testing.T) {
+	create := func(t *testing.T) (*RuntimeConfig, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := &RuntimeConfig{ConfigDir: dir, ACMETokens: map[string]string{}}
+		entry, err := cfg.createACMEToken("example.com.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, entry.Token, filepath.Join(acmeTokensDir(dir), entry.Token+".json")
+	}
+	finish := func(t *testing.T, cfg *RuntimeConfig, token string) {
+		t.Helper()
+		if err := cfg.revokeACMEToken(token); err != nil {
+			t.Errorf("second revocation: %v", err)
+		}
+		if names := fileNames(t, acmeTokensDir(cfg.ConfigDir)); len(names) != 0 {
+			t.Errorf("files = %v, want none", names)
+		}
+		if err := cfg.revokeACMEToken(token); err == nil || err.Error() != "token not found" {
+			t.Errorf("third revocation: %v, want token not found", err)
+		}
+	}
+	t.Run("file not deleted", func(t *testing.T) {
+		cfg, token, path := create(t)
+		// A directory that holds a file cannot be removed, even by root.
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(path, "held"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			var pathErr *fs.PathError
+			if err := cfg.revokeACMEToken(token); !errors.As(err, &pathErr) || pathErr.Path != path {
+				t.Errorf("error = %v, want the error of the removal", err)
+			}
+			if len(cfg.ACMETokens) != 0 {
+				t.Error("the token is still accepted")
+			}
+		}
+		if err := os.Remove(filepath.Join(path, "held")); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, cfg, token)
+	})
+	t.Run("directory not synced", func(t *testing.T) {
+		cfg, token, _ := create(t)
+		failSync(t, acmeTokensDir(cfg.ConfigDir))
+		if err := cfg.revokeACMEToken(token); !errors.Is(err, errSync) {
+			t.Errorf("error = %v, want %v", err, errSync)
+		}
+		synced := failSync(t, "")
+		finish(t, cfg, token)
+		if !slices.Equal(*synced, []string{acmeTokensDir(cfg.ConfigDir)}) {
+			t.Errorf("synced = %v, want the directory of the tokens once", *synced)
+		}
+	})
+}
+
 // An error of the configuration files does not blame a stored update.
 func TestLoadErrorWithoutTheUpdate(t *testing.T) {
 	for _, test := range []struct{ name, old, replacement, want string }{

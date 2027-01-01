@@ -196,8 +196,12 @@ func (cfg *RuntimeConfig) createACMEToken(fqdn string) (*ACMETokenEntry, error) 
 	return entry, nil
 }
 
-// revokeACMEToken removes a token from runtime and disk.
+// revokeACMEToken removes a token from runtime and disk. The token is refused
+// from then on, even after an error; but until a later call succeeds, a restart
+// may load it again.
 func (cfg *RuntimeConfig) revokeACMEToken(token string) error {
+	cfg.storeMu.Lock()
+	defer cfg.storeMu.Unlock()
 	cfg.mu.Lock()
 	_, ok := cfg.ACMETokens[token]
 	if ok {
@@ -205,9 +209,21 @@ func (cfg *RuntimeConfig) revokeACMEToken(token string) error {
 	}
 	cfg.mu.Unlock()
 	if !ok {
+		_, ok = cfg.unrevoked[token]
+	}
+	if !ok {
 		return fmt.Errorf("token not found")
 	}
-	return deleteACMEToken(cfg.ConfigDir, token)
+	err := deleteACMEToken(cfg.ConfigDir, token)
+	if err == nil {
+		delete(cfg.unrevoked, token)
+		return nil
+	}
+	if cfg.unrevoked == nil {
+		cfg.unrevoked = map[string]struct{}{}
+	}
+	cfg.unrevoked[token] = struct{}{}
+	return err
 }
 
 // listACMETokens returns a snapshot of all per-record tokens.
