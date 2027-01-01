@@ -35,6 +35,8 @@ type PartialConfig struct {
 	Servers []ServerConfig `hcl:"server,block"`
 	Records []RecordConfig `hcl:"record,block"`
 	Zones   []ZoneConfig   `hcl:"zone,block"`
+
+	file string // the dynamic update it was read from
 }
 
 type ServerConfig struct {
@@ -281,6 +283,7 @@ type ZoneConfig struct {
 }
 
 type RuntimeConfig struct {
+	storeMu        sync.Mutex // held while the directory of updates or tokens changes; taken before mu
 	mu             sync.RWMutex
 	Server         ServerConfig
 	UpstreamGroups []resolvedUpstreamGroup
@@ -816,7 +819,15 @@ func handleZoneTransfer(cfg *RuntimeConfig, bind ListenBind, w dns.ResponseWrite
 	return true
 }
 
-func loadConfig(configDir string) (*RuntimeConfig, error) {
+func loadConfig(configDir string) (_ *RuntimeConfig, loadErr error) {
+	// The dynamic update being read, to name it in an error.
+	var updateFile string
+	defer func() {
+		if loadErr != nil && updateFile != "" {
+			loadErr = fmt.Errorf("%s: %w", updateFile, loadErr)
+		}
+	}()
+
 	entries, err := os.ReadDir(configDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read config directory %s: %w", configDir, err)
@@ -981,12 +992,14 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 	// together, or one dynamic update, as when the update was accepted.
 	sources := append([]PartialConfig{{Records: merged.Records, Zones: merged.Zones}}, dynamicPartials...)
 	for _, partial := range dynamicPartials {
+		updateFile = partial.file
 		if len(partial.Servers) > 0 {
 			return nil, fmt.Errorf("dynamic config files in dyndns must not contain server blocks")
 		}
 		merged.Records = append(merged.Records, partial.Records...)
 		merged.Zones = append(merged.Zones, partial.Zones...)
 	}
+	updateFile = ""
 
 	if serverCount == 0 {
 		return nil, fmt.Errorf("no server block found in .hcl files")
@@ -1006,6 +1019,7 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 
 	recordsBySource := make([]map[string]RecordConfig, len(sources))
 	for i, source := range sources {
+		updateFile = source.file
 		recordsByID := make(map[string]RecordConfig, len(source.Records))
 		for _, rec := range source.Records {
 			if rec.ID == "" {
@@ -1018,6 +1032,7 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 		}
 		recordsBySource[i] = recordsByID
 	}
+	updateFile = ""
 
 	// Build resolved upstream groups sorted by weight (ascending = highest priority)
 	sortedGroups := make([]DNSUpstreamGroupConfig, len(cfg.Server.DNS.Upstream.Groups))
@@ -1151,6 +1166,7 @@ func loadConfig(configDir string) (*RuntimeConfig, error) {
 	}
 
 	for i, source := range sources {
+		updateFile = source.file
 		recordsByID := recordsBySource[i]
 		for _, zone := range source.Zones {
 			zoneName := normalizeName(zone.Name)

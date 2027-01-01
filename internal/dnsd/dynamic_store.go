@@ -3,10 +3,12 @@ package dnsd
 import (
 	"encoding/base64"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,6 +72,7 @@ func loadDynamicConfigs(configDir string) ([]PartialConfig, error) {
 		if err != nil {
 			return nil, err
 		}
+		partial.file = path
 		partials = append(partials, *partial)
 	}
 
@@ -140,18 +143,51 @@ func buildAnswersFromPartial(partial *PartialConfig) (map[uint16]map[string][]dn
 
 func persistDynamicPayload(configDir string, payloadHCL string) (string, string, error) {
 	dir := dyndnsDir(configDir)
+	_, statErr := os.Stat(dir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", "", fmt.Errorf("failed to create dyndns dir %s: %w", dir, err)
 	}
+	if statErr != nil {
+		if err := syncDir(configDir); err != nil {
+			_ = os.Remove(dir) // so that the next update syncs it again
+			return "", "", fmt.Errorf("failed to sync config dir %s: %w", configDir, err)
+		}
+	}
 
-	id := fmt.Sprintf("%d", time.Now().UnixNano())
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to read dyndns directory %s: %w", dir, err)
+	}
+	id, err := nextUpdateID(entries, time.Now().UnixNano())
+	if err != nil {
+		return "", "", err
+	}
 	filename := id + ".hcl.b64"
 	path := filepath.Join(dir, filename)
 	encoded := base64.StdEncoding.EncodeToString([]byte(payloadHCL))
-	if err := os.WriteFile(path, []byte(encoded), 0o600); err != nil {
+	if err := writeFile(path, []byte(encoded)); err != nil {
 		return "", "", fmt.Errorf("failed to persist dynamic payload %s: %w", path, err)
 	}
 	return id, path, nil
+}
+
+// nextUpdateID returns the time in nanoseconds, or the number after the highest
+// stored id when the clock is not past it. Files load in the order of their
+// names, so every id has 19 digits: names then sort as the numbers do.
+func nextUpdateID(entries []os.DirEntry, now int64) (string, error) {
+	next := max(now, 1_000_000_000_000_000_000)
+	for _, entry := range entries {
+		text, isUpdate := strings.CutSuffix(strings.ToLower(entry.Name()), ".hcl.b64")
+		stored, err := strconv.ParseInt(text, 10, 64)
+		if !isUpdate || err != nil || stored < next {
+			continue
+		}
+		if stored == math.MaxInt64 {
+			return "", fmt.Errorf("no update id left after %s", entry.Name())
+		}
+		next = stored + 1
+	}
+	return strconv.FormatInt(next, 10), nil
 }
 
 func submitDynamicPayload(cfg *RuntimeConfig, payloadHCL string) (string, string, error) {
@@ -168,6 +204,10 @@ func submitDynamicPayload(cfg *RuntimeConfig, payloadHCL string) (string, string
 		return "", "", err
 	}
 
+	// Updates are applied in the order of their files, which is the order they
+	// load in. DNS queries do not wait for the disk: they only take cfg.mu.
+	cfg.storeMu.Lock()
+	defer cfg.storeMu.Unlock()
 	id, path, err := persistDynamicPayload(cfg.ConfigDir, payloadHCL)
 	if err != nil {
 		return "", "", err
