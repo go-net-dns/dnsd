@@ -3,11 +3,11 @@ module dnsd
 go 1.27.3
 
 require (
-	github.com/go-net-dns/libdnsd v0.0.0-20270101012741-2cf2c0fcad33
+	github.com/go-net-dns/libdnsd v0.0.0-20270101093210-2ac4e60071c3
 	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/miekg/dns v1.1.75
 	github.com/prometheus/client_golang v1.25.0
-	github.com/rs/zerolog v1.35.1
+	github.com/rs/zerolog v1.36.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/viper v1.21.0
 	github.com/zclconf/go-cty v1.20.1
@@ -25,7 +25,7 @@ require (
 	github.com/go-viper/mapstructure/v2 v2.4.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
-	github.com/mattn/go-colorable v0.1.14 // indirect
+	github.com/mattn/go-colorable v0.1.16 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
