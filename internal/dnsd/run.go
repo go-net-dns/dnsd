@@ -700,11 +700,15 @@ func (cfg *RuntimeConfig) zoneTransferEnvelope(zone string, qtype uint16, client
 	cfg.mu.RLock()
 	defer cfg.mu.RUnlock()
 
+	cuts := cfg.zoneCutsLocked(normZone)
 	var soa *dns.SOA
 	body := make([]dns.RR, 0)
 	for qtypeKey, recordsByName := range cfg.Answers {
 		for owner, rrs := range recordsByName {
 			if !dns.IsSubDomain(normZone, owner) {
+				continue
+			}
+			if !cuts.includes(qtypeKey, owner) {
 				continue
 			}
 			for _, rr := range rrs {
@@ -721,6 +725,9 @@ func (cfg *RuntimeConfig) zoneTransferEnvelope(zone string, qtype uint16, client
 	}
 	for owner, values := range cfg.ACMETXT {
 		if !dns.IsSubDomain(normZone, owner) {
+			continue
+		}
+		if !cuts.includes(dns.TypeTXT, owner) {
 			continue
 		}
 		for value := range values {
