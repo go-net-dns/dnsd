@@ -11,12 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nano-container-linux/libdnsd"
+	"github.com/go-net-dns/libdnsd"
 	"golang.org/x/crypto/ssh"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 )
@@ -632,8 +631,10 @@ func startDynamicGRPCServer(cfg *RuntimeConfig, configDir string, errCh chan<- e
 		return fmt.Errorf("failed to start grpc listener on %s/%s: %w", network, listenAddr, err)
 	}
 
+	// The codec is forced on the server and on each client connection, which
+	// does not consult gRPC's global registry. Registering it as well would
+	// write to that registry outside an init function: a data race.
 	codec := jsonCodec{}
-	encoding.RegisterCodec(codec)
 	interceptor := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		p, ok := peer.FromContext(ctx)
 		if !ok || p == nil || p.Addr == nil {
@@ -750,7 +751,6 @@ func startDynamicGRPCServer(cfg *RuntimeConfig, configDir string, errCh chan<- e
 
 func submitDynamicOverGRPC(target string, req DynamicSubmitRequest) (*DynamicSubmitResponse, error) {
 	codec := jsonCodec{}
-	encoding.RegisterCodec(codec)
 	conn, err := grpc.Dial(
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
@@ -770,7 +770,6 @@ func submitDynamicOverGRPC(target string, req DynamicSubmitRequest) (*DynamicSub
 
 func acmeTokenGRPCConn(target string) (*grpc.ClientConn, error) {
 	codec := jsonCodec{}
-	encoding.RegisterCodec(codec)
 	return grpc.Dial(
 		target,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),

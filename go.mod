@@ -3,9 +3,9 @@ module dnsd
 go 1.27.3
 
 require (
+	github.com/go-net-dns/libdnsd v0.0.0-20270101010337-8d41df29c740
 	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/miekg/dns v1.1.74
-	github.com/nano-container-linux/libdnsd v0.0.0-20261216200330-5cb373a67eba
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2

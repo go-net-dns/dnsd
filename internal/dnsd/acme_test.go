@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/nano-container-linux/libdnsd"
+	"github.com/go-net-dns/libdnsd"
 )
 
 // ---- resolveACMETTL -------------------------------------------------------
