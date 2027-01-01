@@ -185,6 +185,8 @@ func (cfg *RuntimeConfig) createACMEToken(fqdn string) (*ACMETokenEntry, error) 
 		return nil, err
 	}
 	entry := &ACMETokenEntry{Token: tok, FQDN: challengeFQDN}
+	cfg.storeMu.Lock()
+	defer cfg.storeMu.Unlock()
 	if err := persistACMEToken(cfg.ConfigDir, entry); err != nil {
 		return nil, err
 	}
@@ -221,15 +223,22 @@ func (cfg *RuntimeConfig) listACMETokens() []ACMETokenEntry {
 
 func persistACMEToken(configDir string, entry *ACMETokenEntry) error {
 	dir := acmeTokensDir(configDir)
+	_, statErr := os.Stat(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("failed to create acme-tokens dir %s: %w", dir, err)
+	}
+	if statErr != nil {
+		if err := syncDir(configDir); err != nil {
+			_ = os.Remove(dir) // so that the next token syncs it again
+			return fmt.Errorf("failed to sync config dir %s: %w", configDir, err)
+		}
 	}
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return fmt.Errorf("failed to marshal acme token: %w", err)
 	}
 	filename := filepath.Join(dir, entry.Token+".json")
-	if err := os.WriteFile(filename, data, 0o600); err != nil {
+	if err := writeFile(filename, data); err != nil {
 		return fmt.Errorf("failed to write acme token file %s: %w", filename, err)
 	}
 	return nil
@@ -239,6 +248,10 @@ func deleteACMEToken(configDir string, token string) error {
 	filename := filepath.Join(acmeTokensDir(configDir), token+".json")
 	if err := os.Remove(filename); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to delete acme token file %s: %w", filename, err)
+	}
+	// Until then the token could load again after a power loss.
+	if err := syncDir(acmeTokensDir(configDir)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to sync acme-tokens dir after deleting a token: %w", err)
 	}
 	return nil
 }
