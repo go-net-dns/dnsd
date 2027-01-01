@@ -74,9 +74,29 @@ func TestWriteFile(t *testing.T) {
 
 func TestWriteFileLeavesNothingAfterAnError(t *testing.T) {
 	t.Run("no directory", func(t *testing.T) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("panic: %v", r)
+			}
+		}()
 		err := writeFile(filepath.Join(t.TempDir(), "absent", "a.json"), nil)
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("error = %v, want %v", err, fs.ErrNotExist)
+		}
+	})
+	t.Run("write", func(t *testing.T) {
+		dir := t.TempDir()
+		// A file open for reading only refuses the write.
+		createTemp = func(dir, _ string) (*os.File, error) {
+			return os.OpenFile(filepath.Join(dir, ".new-1"), os.O_CREATE|os.O_RDONLY, 0o600)
+		}
+		t.Cleanup(func() { createTemp = os.CreateTemp })
+		var pathErr *fs.PathError
+		if err := writeFile(filepath.Join(dir, "a.json"), []byte("x")); !errors.As(err, &pathErr) || pathErr.Op != "write" {
+			t.Errorf("error = %v, want the error of the write", err)
+		}
+		if names := fileNames(t, dir); len(names) != 0 {
+			t.Errorf("files = %v, want none", names)
 		}
 	})
 	t.Run("rename", func(t *testing.T) {
@@ -231,6 +251,27 @@ func TestUpdateNotStored(t *testing.T) {
 		}
 		if names := fileNames(t, dyndnsDir(dir)); len(names) != 0 {
 			t.Errorf("files = %v, want none", names)
+		}
+	})
+	t.Run("updates that cannot be listed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read every directory")
+		}
+		dir := t.TempDir()
+		// Files can be added to the directory, but not listed.
+		if err := os.Mkdir(dyndnsDir(dir), 0o300); err != nil {
+			t.Fatal(err)
+		}
+		// syncDirectory could not open it either, which would hide the cause.
+		syncDir = func(string) error { return nil }
+		t.Cleanup(func() {
+			syncDir = syncDirectory
+			if err := os.Chmod(dyndnsDir(dir), 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := submit(t, dir); !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("error = %v, want %v", err, fs.ErrPermission)
 		}
 	})
 	t.Run("no id left", func(t *testing.T) {

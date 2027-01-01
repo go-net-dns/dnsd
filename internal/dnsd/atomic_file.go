@@ -7,8 +7,11 @@ import (
 	"syscall"
 )
 
-// syncDir is a variable so that a test can make it fail.
-var syncDir = syncDirectory
+// Variables so that a test can make them fail.
+var (
+	createTemp = os.CreateTemp
+	syncDir    = syncDirectory
+)
 
 // writeFile writes a new file that only its owner can read. The file appears
 // under its name whole, and is on disk when writeFile returns. After an error,
@@ -18,7 +21,7 @@ var syncDir = syncDirectory
 func writeFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	// CreateTemp gives the file the mode 0600.
-	f, err := os.CreateTemp(dir, ".new-*")
+	f, err := createTemp(dir, ".new-*")
 	if err != nil {
 		return err
 	}
