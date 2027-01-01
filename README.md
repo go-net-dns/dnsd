@@ -62,6 +62,7 @@ server {
 			group "system" {
 				weight = 20
 				endpoint {
+					addr            = "" # required, and empty with system_resolver
 					system_resolver = true
 					percent         = 100
 				}
@@ -99,10 +100,11 @@ server {
 }
 ```
 
-Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory.
+Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory. One case needs a restart: a zone outside the ones served at start-up answers `REFUSED` until then.
 A record's label only has to be unique within its own payload: two payloads can both hold `record "api"`, for two zones or to give one name several addresses. A zone can only list records of its own payload, and a zone of the configuration files only records of those files.
 Authentication is done with an SSH signature over the raw HCL payload; the corresponding public key must be present in `authorized_keys_file`.
 Keys should be stored in a separate `authorized_keys` file (not inline in HCL config).
+`server.grpc` requires `allow` / `deny` (same ACL semantics as other listeners).
 
 ### Prometheus metrics
 
@@ -119,7 +121,7 @@ Exposed metrics include DNS question/response counters and dynamic gRPC submissi
 
 `server.health` is required and exposes two HTTP endpoints:
 
-- readiness (`readiness_path`, default `/readyz`): returns `200` when upstreams are available, `503` otherwise
+- readiness (`readiness_path`, default `/readyz`): returns `200` when every upstream is available or none is configured, `503` as soon as one is down
 - liveness (`liveness_path`, default `/healthz`): returns `200` when process is alive
 
 `allow` / `deny` are required on `server.health` (same ACL semantics as other listeners).
@@ -131,7 +133,7 @@ Each `bind` listens on both UDP and TCP and must define separate ACLs for standa
 
 Entries accept CIDR prefixes or single IPv4/IPv6 addresses. `allow` and `deny` must both be specified (use `[]` when empty). Evaluation order is always `deny` first, then `allow`. If `allow` is empty, clients are allowed unless explicitly denied. A rejected client receives `REFUSED`.
 
-AXFR and IXFR are served over TCP. IXFR currently falls back to a full zone transfer when the client serial is older than the current SOA serial, and returns the current SOA only when no change is needed.
+AXFR and IXFR are served over TCP. IXFR returns the current SOA alone when the client serial equals the current SOA serial. For any other serial, older or newer, it currently sends the full zone.
 
 ### Answers
 
@@ -158,7 +160,7 @@ A query of type `ANY` gets an empty answer.
 
 Upstreams are asked only for the IPv4 addresses of SRV targets that have no local `A` record. They are also probed, for the readiness endpoint and to skip the ones that do not respond. Client queries for other names are not forwarded to them.
 
-`endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`.
+`endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`. `endpoint.addr` must still be written, as `addr = ""`.
 You can optionally set `endpoint.port` to override the resolver port for all expanded nameservers.
 
 `group.domains` is optional. When set, that upstream group is only considered for queried names inside those domains.
@@ -180,8 +182,6 @@ acme {
   deny  = []
 }
 ```
-
-`server.grpc` requires `allow` / `deny` with the same ACL semantics.
 
 **Endpoints**
 
@@ -239,7 +239,7 @@ curl --fail -H @acme-header \
 - The API is plain HTTP. Bind `acme.addr` to `127.0.0.1` when the ACME client is on the same machine.
 - TXT records added through this API are held in memory only: a restart loses them, and the client must add them again.
 - Only `_acme-challenge.*` names inside a zone served by `dnsd` are accepted.
-- While a challenge is present, its name exists, and so do the names above it: a `*` record no longer answers for them.
+- While a challenge is present, its name exists, and so do the names above it: a `*` record above them no longer answers for them, nor for the missing names below them.
 
 ### OpenPubkey/OIDC-style certificate auth
 
