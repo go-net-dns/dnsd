@@ -1,7 +1,7 @@
 package dnsd
 
 import (
-	"github.com/nano-container-linux/libdnsd"
+	"github.com/go-net-dns/libdnsd"
 )
 
 // Utiliser directement libdnsd.BuildDynamicSubmitRequest et libdnsd.SubmitDynamicPayload

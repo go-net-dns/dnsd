@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/go-net-dns/libdnsd"
 	"github.com/miekg/dns"
-	"github.com/nano-container-linux/libdnsd"
 	"github.com/rs/zerolog/log"
 )
 
