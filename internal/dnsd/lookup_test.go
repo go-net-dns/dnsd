@@ -2,6 +2,7 @@ package dnsd
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -177,7 +178,13 @@ func TestAliasesAreFollowed(t *testing.T) {
 			chain = append(chain, record)
 		}
 	}
-	checkLookups(t, zoneConfig(t, []string{"example.com.", "example.net."}, records...), []lookupCase{
+	cfg := zoneConfig(t, []string{"example.com.", "example.net."}, records...)
+	checkLookups(t, cfg, []lookupCase{
+		{name: "chain too long", qname: "c0.example.com.", qtype: dns.TypeA, aa: true, answer: chain}})
+	if t.Failed() {
+		t.Fatal("aliases are followed without a limit: the loops below would never end")
+	}
+	checkLookups(t, cfg, []lookupCase{
 		{name: "one alias", qname: "one.example.com.", qtype: dns.TypeA, aa: true,
 			answer: []string{records[3], records[2]}},
 		{name: "two aliases", qname: "two.example.com.", qtype: dns.TypeA, aa: true,
@@ -196,7 +203,6 @@ func TestAliasesAreFollowed(t *testing.T) {
 			answer: []string{records[10]}},
 		{name: "loop of two", qname: "ping.example.com.", qtype: dns.TypeA, aa: true,
 			answer: []string{records[11], records[12]}},
-		{name: "chain too long", qname: "c0.example.com.", qtype: dns.TypeA, aa: true, answer: chain},
 		{name: "wildcard alias", qname: "any.wild.example.com.", qtype: dns.TypeA, aa: true,
 			answer: []string{"any.wild.example.com. 60 IN CNAME www.example.com.", records[2]}},
 		{name: "target below a delegation", qname: "down.example.com.", qtype: dns.TypeA, aa: true,
@@ -213,6 +219,20 @@ func TestMisfiledAliasIsNotFollowed(t *testing.T) {
 	appendAnswer(cfg, dns.TypeCNAME, name, &dns.TXT{
 		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"www.example.com."}})
 	checkLookups(t, cfg, []lookupCase{{name: "misfiled", qname: name, qtype: dns.TypeA, aa: true}})
+}
+
+// A record of another type filed as a delegation does not stop the addresses of
+// the real servers from being given.
+func TestMisfiledDelegationIsSkipped(t *testing.T) {
+	cfg := zoneConfig(t, []string{"example.com."})
+	const name = "sub.example.com."
+	appendAnswer(cfg, dns.TypeNS, name, &dns.TXT{
+		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60}, Txt: []string{"misfiled"}})
+	appendAnswer(cfg, dns.TypeNS, name, mustRR(t, "sub.example.com. 60 IN NS ns.example.com."))
+	appendAnswer(cfg, dns.TypeA, "ns.example.com.", mustRR(t, "ns.example.com. 60 IN A 192.0.2.20"))
+	checkLookups(t, cfg, []lookupCase{{name: "misfiled", qname: "www.sub.example.com.", qtype: dns.TypeA,
+		authority:  []string{`sub.example.com. 60 IN TXT "misfiled"`, "sub.example.com. 60 IN NS ns.example.com."},
+		additional: []string{"ns.example.com. 60 IN A 192.0.2.20"}}})
 }
 
 // The delegation nearest to the top of the zone answers for all that is below.
@@ -261,6 +281,7 @@ func TestACMEChallengeNamesComeAndGo(t *testing.T) {
 		}
 	}
 	check("before", dns.RcodeNameError)
+	before := maps.Clone(cfg.names)
 	cfg.presentACMETXT(owner, "one")
 	cfg.presentACMETXT(owner, "two")
 	check("two values", dns.RcodeSuccess)
@@ -268,6 +289,10 @@ func TestACMEChallengeNamesComeAndGo(t *testing.T) {
 	check("one value", dns.RcodeSuccess)
 	cfg.cleanupACMETXT(owner, "two")
 	check("after", dns.RcodeNameError)
+	// Each renewal may use new names: what is left behind would pile up.
+	if !maps.Equal(cfg.names, before) {
+		t.Errorf("the index holds %v after the clean-up, want %v", cfg.names, before)
+	}
 	if got := code("example.com."); got != dns.RcodeSuccess {
 		t.Errorf("the top of the zone gives %s after the clean-up", dns.RcodeToString[got])
 	}
