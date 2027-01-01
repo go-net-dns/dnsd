@@ -5,7 +5,7 @@ go 1.27.3
 require (
 	github.com/go-net-dns/libdnsd v0.0.0-20270101012741-2cf2c0fcad33
 	github.com/hashicorp/hcl/v2 v2.26.0
-	github.com/miekg/dns v1.1.74
+	github.com/miekg/dns v1.1.75
 	github.com/prometheus/client_golang v1.25.0
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
