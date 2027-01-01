@@ -70,6 +70,14 @@ func TestFQDNInZoneReadsEscapedDots(t *testing.T) {
 	}
 }
 
+func TestFQDNInZoneNamesTheZoneItself(t *testing.T) {
+	for _, name := range []string{"", " ", "@", " @ "} {
+		if got := fqdnInZone(name, "example.com."); got != "example.com." {
+			t.Errorf("fqdnInZone(%q) = %q, want the zone", name, got)
+		}
+	}
+}
+
 // asciiSpelling writes the bytes outside ASCII as \DDD and leaves the rest as
 // it is: the library miscounts the backslashes that follow such bytes.
 func asciiSpelling(name string) string {
