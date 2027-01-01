@@ -138,6 +138,10 @@ Entries accept CIDR prefixes or single IPv4/IPv6 addresses. `allow` and `deny` m
 
 AXFR and IXFR are served over TCP, for zones that have an `SOA` record; without one, the answer is `SERVFAIL`. IXFR returns the current SOA alone when the client serial equals the current SOA serial. For any other serial, older or newer, it currently sends the full zone.
 
+When `dnsd` also serves a zone below the transferred one, the transfer holds only the `NS` records at the top of that zone and the addresses of the name servers they point to. Transfer the zone below separately to get its records.
+
+**Before upgrading** from a version that sent the records of the zones below as well: a secondary server that copies only the parent zone stops receiving them. Make it copy each zone it must answer for, then raise the serial of the parent zone. With an unchanged serial, a secondary server keeps its old copy.
+
 ### Answers
 
 For a name in a served zone:
