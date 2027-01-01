@@ -1,8 +1,12 @@
 package dnsd
 
 import (
+	"fmt"
+	"math"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -123,6 +127,56 @@ func TestTransferOfTheRootStopsAtServedZones(t *testing.T) {
 		rootSOA, parentSOA, cut, "www.example.com. 60 IN A 192.0.2.3", "host.test. 60 IN A 192.0.2.4")
 
 	checkTransfer(t, cfg, ".", rootSOA, cut, "host.test. 60 IN A 192.0.2.4")
+}
+
+// A zone with no served zone below it is transferred whole, so neither its NS
+// records are not read for addresses to keep.
+func TestTransferWithoutChildZonesReadsNoCut(t *testing.T) {
+	cfg := transferConfig(t, []string{"example.com.", "example.net."},
+		parentSOA, "example.com. 60 IN NS ns1.example.com.")
+
+	cuts := cfg.zoneCutsLocked("example.com.")
+	if len(cuts.children) != 0 || len(cuts.glue) != 0 {
+		t.Errorf("children %v, glue %v, want none", cuts.children, cuts.glue)
+	}
+}
+
+// With no child zone, the labels of a name are not read: a name of 120 labels
+// costs the same as a name of three. Reading them costs over 30 times more, so
+// the limit of 10 leaves room for a busy machine.
+func TestTransferWithoutChildZonesReadsNoLabel(t *testing.T) {
+	cuts := zoneCuts{zone: "example.com."}
+	fastest := func(name string) time.Duration {
+		best := time.Duration(math.MaxInt64)
+		for range 20 {
+			start := time.Now()
+			for range 10_000 {
+				if cuts.child(name) != "" {
+					t.Fatalf("%s is in a child zone", name)
+				}
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+
+	short, long := fastest("a.example.com."), fastest(strings.Repeat("a.", 118)+"example.com.")
+	if long > 10*short {
+		t.Errorf("a long name takes %v, a short one %v", long, short)
+	}
+}
+
+func BenchmarkTransferWithoutChildZones(b *testing.B) {
+	records := []string{parentSOA}
+	for i := range 10_000 {
+		records = append(records, fmt.Sprintf("host%d.example.com. 60 IN A 192.0.2.1", i))
+	}
+	cfg := zoneConfig(b, []string{"example.com."}, records...)
+	for b.Loop() {
+		if _, err := cfg.zoneTransferEnvelope("example.com.", dns.TypeAXFR, 0); err != nil {
+			b.Fatal(err)
+		}
+	}
 }
 
 func TestTransferLeavesOutTheChallengesOfAChildZone(t *testing.T) {
