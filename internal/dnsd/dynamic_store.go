@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -176,6 +177,15 @@ func submitDynamicPayload(cfg *RuntimeConfig, payloadHCL string) (string, string
 		}
 		for owner, rrs := range byName {
 			cfg.Answers[qtype][owner] = append(cfg.Answers[qtype][owner], rrs...)
+			cfg.addNameLocked(owner)
+		}
+	}
+	// As after a restart: without this, the NS records at the top of a new
+	// child zone would read as a delegation to other servers.
+	for _, zone := range partial.Zones {
+		if name := normalizeName(zone.Name); !slices.Contains(cfg.Zones, name) {
+			cfg.Zones = append(cfg.Zones, name)
+			cfg.addNameLocked(name)
 		}
 	}
 

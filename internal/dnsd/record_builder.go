@@ -12,6 +12,7 @@ func appendAnswer(runtime *RuntimeConfig, qtype uint16, name string, rr dns.RR) 
 		runtime.Answers[qtype] = map[string][]dns.RR{}
 	}
 	runtime.Answers[qtype][name] = append(runtime.Answers[qtype][name], rr)
+	runtime.addNameLocked(name)
 }
 
 func defaultTTL(ttl uint32) uint32 {
