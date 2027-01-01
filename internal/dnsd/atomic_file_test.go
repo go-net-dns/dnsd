@@ -317,7 +317,7 @@ func TestTokenStorageSyncs(t *testing.T) {
 			t.Fatal(err)
 		}
 		failSync(t, acmeTokensDir(dir))
-		if err := cfg.revokeACMEToken(entry.Token); !errors.Is(err, errSync) {
+		if err := revoke(t, cfg, entry.Token); !errors.Is(err, errSync) {
 			t.Errorf("error = %v, want %v", err, errSync)
 		}
 		if len(cfg.ACMETokens) != 0 {
@@ -331,6 +331,17 @@ func TestTokenStorageSyncs(t *testing.T) {
 			t.Error(err)
 		}
 	})
+}
+
+// revoke revokes a token and reports a panic as a failure of the test.
+func revoke(t *testing.T, cfg *RuntimeConfig, token string) error {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("revocation panicked: %v", r)
+		}
+	}()
+	return cfg.revokeACMEToken(token)
 }
 
 // A revocation that failed can be tried again until the token is off the disk.
@@ -347,13 +358,13 @@ func TestRevokeTokenAgain(t *testing.T) {
 	}
 	finish := func(t *testing.T, cfg *RuntimeConfig, token string) {
 		t.Helper()
-		if err := cfg.revokeACMEToken(token); err != nil {
+		if err := revoke(t, cfg, token); err != nil {
 			t.Errorf("second revocation: %v", err)
 		}
 		if names := fileNames(t, acmeTokensDir(cfg.ConfigDir)); len(names) != 0 {
 			t.Errorf("files = %v, want none", names)
 		}
-		if err := cfg.revokeACMEToken(token); err == nil || err.Error() != "token not found" {
+		if err := revoke(t, cfg, token); err == nil || err.Error() != "token not found" {
 			t.Errorf("third revocation: %v, want token not found", err)
 		}
 	}
@@ -368,7 +379,7 @@ func TestRevokeTokenAgain(t *testing.T) {
 		}
 		for range 2 {
 			var pathErr *fs.PathError
-			if err := cfg.revokeACMEToken(token); !errors.As(err, &pathErr) || pathErr.Path != path {
+			if err := revoke(t, cfg, token); !errors.As(err, &pathErr) || pathErr.Path != path {
 				t.Errorf("error = %v, want the error of the removal", err)
 			}
 			if len(cfg.ACMETokens) != 0 {
@@ -383,7 +394,7 @@ func TestRevokeTokenAgain(t *testing.T) {
 	t.Run("directory not synced", func(t *testing.T) {
 		cfg, token, _ := create(t)
 		failSync(t, acmeTokensDir(cfg.ConfigDir))
-		if err := cfg.revokeACMEToken(token); !errors.Is(err, errSync) {
+		if err := revoke(t, cfg, token); !errors.Is(err, errSync) {
 			t.Errorf("error = %v, want %v", err, errSync)
 		}
 		synced := failSync(t, "")
