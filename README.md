@@ -204,7 +204,7 @@ All mutating endpoints require `Authorization: Bearer <token>`.
 { "fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>" }
 ```
 
-A body above 16 KiB is refused with status 400 and `invalid_json`. A client has 10 seconds to send its whole request, and the same limit applies to the health and metrics listeners.
+dnsd reads at most 16 KiB of the body: a JSON object that does not end within them is refused with status 400 and `invalid_json`. A client has 10 seconds to send its whole request, and the same limit applies to the health and metrics listeners.
 
 **Per-record token workflow (recommended)**
 

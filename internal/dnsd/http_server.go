@@ -14,8 +14,8 @@ const (
 	httpIdleTimeout = 2 * time.Minute
 )
 
-// httpExchangeTimeout bounds the time to read a whole request, and then the
-// time to answer it. A variable so that tests need not wait for it.
+// httpExchangeTimeout bounds the time to read a whole request, and the time from
+// the end of its headers to the end of the answer. A variable for the tests.
 var httpExchangeTimeout = 10 * time.Second
 
 // listenAndServe runs a server. A variable so that tests can call its handler
