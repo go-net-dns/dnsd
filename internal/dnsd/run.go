@@ -358,13 +358,17 @@ func keepaliveWithOptionalOverride(base KeepaliveRuntimeConfig, o *KeepaliveOver
 }
 
 func normalizeName(name string) string {
-	return strings.ToLower(dns.Fqdn(name))
+	// In this order: dns.IsFqdn miscounts backslashes after a non-ASCII character.
+	return dns.Fqdn(receivedForm(name))
 }
 
 func fqdnInZone(name string, zone string) string {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" || trimmed == "@" {
 		return normalizeName(zone)
+	}
+	if endsWithQuotedDot(trimmed) {
+		return normalizeName(trimmed + "." + strings.TrimSuffix(zone, "."))
 	}
 	if strings.HasSuffix(trimmed, ".") {
 		return normalizeName(trimmed)

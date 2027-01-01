@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-net-dns/libdnsd"
+	"github.com/miekg/dns"
 )
 
 // ---- resolveACMETTL -------------------------------------------------------
@@ -150,6 +151,63 @@ func TestIsACMETokenAllowed(t *testing.T) {
 	}
 	if rt.isACMETokenAllowed("record-token", "_acme-challenge.other.example.com.") {
 		t.Fatal("record token should not be allowed for non-matching fqdn")
+	}
+}
+
+func TestIsACMETokenAllowedRefusesMissingTokens(t *testing.T) {
+	rt := newTestRuntime([]string{"."})
+	rt.ACMETokens[""] = "_acme-challenge.example.com."
+
+	if rt.isACMETokenAllowed("", "_acme-challenge.example.com.") {
+		t.Error("an empty token was allowed")
+	}
+	// An unknown token has no name, and no name normalizes to the root.
+	if rt.isACMETokenAllowed("unknown", ".") {
+		t.Error("an unknown token was allowed")
+	}
+}
+
+// TestACMETokenForEscapedNames creates a token for a name that has another
+// spelling once received, and uses it in both spellings, before and after the
+// token is read back from disk.
+func TestACMETokenForEscapedNames(t *testing.T) {
+	for _, tt := range []struct{ fqdn, received string }{
+		{`\108ab.example.net.`, "lab.example.net."},
+		{"é.example.net.", `\195\169.example.net.`},
+	} {
+		t.Run(tt.fqdn, func(t *testing.T) {
+			rt := newTestRuntime([]string{normalizeName(tt.fqdn)})
+			rt.ConfigDir = t.TempDir()
+			entry, err := rt.createACMEToken(tt.fqdn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := loadACMETokens(rt.ConfigDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for source, tokens := range map[string]map[string]string{"created": rt.ACMETokens, "stored": stored} {
+				for _, name := range []string{tt.fqdn, tt.received} {
+					live := newTestRuntime(rt.Zones)
+					live.ACMETokens = tokens
+					body := presentBody("_acme-challenge."+name, "challenge-value")
+					rr := doACMERequest(t, newACMEHTTPHandler(live), http.MethodPost, "/present", "Bearer "+entry.Token, body)
+					if rr.Code != http.StatusOK {
+						t.Errorf("%s token, %s: status %d, want 200", source, name, rr.Code)
+						continue
+					}
+					got := ask(t, live, dns.Question{Name: "_acme-challenge." + tt.received, Qtype: dns.TypeTXT, Qclass: dns.ClassINET})
+					if len(got.Answer) != 1 {
+						t.Errorf("%s token, %s: answer %v, want one TXT record", source, name, got.Answer)
+					}
+				}
+			}
+			other := doACMERequest(t, newACMEHTTPHandler(rt), http.MethodPost, "/present", "Bearer "+entry.Token,
+				presentBody("_acme-challenge.other."+tt.received, "challenge-value"))
+			if other.Code != http.StatusForbidden {
+				t.Errorf("a name the token does not cover: status %d, want 403", other.Code)
+			}
+		})
 	}
 }
 

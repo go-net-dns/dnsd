@@ -101,7 +101,8 @@ func (cfg *RuntimeConfig) isACMETokenAllowed(requestToken, ownerFQDN string) boo
 	if !ok {
 		return false
 	}
-	return allowedFQDN == ownerFQDN
+	// The token keeps the spelling it was created with; ownerFQDN is normalized.
+	return normalizeName(allowedFQDN) == ownerFQDN
 }
 
 // presentACMETXT stores a TXT challenge value for owner.
