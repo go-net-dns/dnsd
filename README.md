@@ -2,12 +2,15 @@
 
 An authoritative DNS server configured via HCL files.
 
-[![Renovate enabled](https://img.shields.io/badge/renovate-enabled-brightgreen?logo=renovatebot)](https://renovateapp.com/)
 [![Renovate](https://img.shields.io/badge/dependencies-Renovate-blue?logo=renovatebot)](https://github.com/renovatebot/renovate)
 
 ## Configuration
 
-Config files live in `etc/dnsd/`. Three kinds of files are scanned:
+`dnsd` reads its configuration from the directory given by `--config-dir` (default: the current directory). [`etc/dnsd/dnsd.hcl`](etc/dnsd/dnsd.hcl) is a minimal example that passes `dnsd validate`. Relative paths inside the configuration, such as `authorized_keys_file`, start from the directory `dnsd` is run in.
+
+The full documentation is at <https://go-net-dns.github.io/docs/dnsd/>.
+
+Three kinds of files are read:
 
 | Pattern | Purpose |
 |---|---|
@@ -162,17 +165,19 @@ You can optionally set `endpoint.port` to override the resolver port for all exp
 
 ### ACME DNS-01 challenge server
 
-`server.acme` enables an HTTP API that lets Caddy (or any [libdns](https://github.com/libdns/libdns)-compatible client) present and clean up `_acme-challenge` TXT records for DNS-01 certificate issuance — without writing them to the zone file.
+`server.acme` enables an HTTP API that adds and removes `_acme-challenge` TXT records for DNS-01 certificate issuance, without writing them to the configuration files.
 
-Authentication uses **one token per DNS record** (created via `dnsctl`).
+This API is specific to `dnsd`: an ACME client needs a hook or a plugin that sends the requests below. The Caddy module [`caddy-dns/acmedns`](https://github.com/caddy-dns/acmedns) speaks another protocol and does not work with `dnsd`.
+
+Authentication uses **one token per DNS name**, created with [`dnsctl`](https://github.com/go-net-dns/dnsctl).
 
 ```hcl
 acme {
-  addr  = "127.0.0.1"   # keep on loopback when Caddy runs on the same host
+  addr  = "127.0.0.1" # keep on loopback when the ACME client runs on the same host
   port  = 9053
-  ttl   = 60            # optional TXT record TTL, default 60 s
-	allow = ["127.0.0.1", "::1"]
-	deny  = []
+  ttl   = 60          # optional TXT record TTL, default 60 s
+  allow = ["127.0.0.1", "::1"]
+  deny  = []
 }
 ```
 
@@ -199,45 +204,42 @@ All mutating endpoints require `Authorization: Bearer <token>`.
 **Per-record token workflow (recommended)**
 
 ```sh
-# Build client binary (standalone project)
-cd ~/dnsctl && go build -o dnsctl .
-
 # Create a token limited to _acme-challenge.example.com.
 # (connection settings are read from config file / env vars / flags)
-~/dnsctl/dnsctl acme token create --fqdn example.com.
+dnsctl acme token create --fqdn example.com.
 
 # Wildcard cert token (maps to _acme-challenge.example.com.)
-~/dnsctl/dnsctl acme token create --fqdn '*.example.com.'
+dnsctl acme token create --fqdn '*.example.com.'
 
-# List/revoke tokens
-~/dnsctl/dnsctl acme token list
-~/dnsctl/dnsctl acme token revoke --token <token>
+# List tokens, or revoke the one held in a file
+dnsctl acme token list
+dnsctl acme token revoke --token-file ./acme-token
 ```
 
-**Caddy configuration** (using the [`acme_dns`](https://github.com/caddy-dns/acmedns) module with the per-record token):
-```caddy
-tls {
-  dns acmedns http://127.0.0.1:9053 {
-		token <TOKEN_FROM_DNSCTL>
-  }
-}
-```
+**Calling the API**
 
-Full example file: `etc/dnsd/examples/Caddyfile.acme-dnsctl.example`
+Put the header `Authorization: Bearer <token>` in a file only you can read, here `acme-header`, so that the token does not appear on the command line:
+
+```sh
+# Add the challenge
+curl --fail -H @acme-header \
+  -d '{"fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>"}' \
+  http://127.0.0.1:9053/present
+
+# Remove it once the certificate is issued
+curl --fail -H @acme-header \
+  -d '{"fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>"}' \
+  http://127.0.0.1:9053/cleanup
+```
 
 **Security notes**
 
 - Keep the `token` value secret; treat it like a password.
-- Bind `acme.addr` to `127.0.0.1` when Caddy is on the same machine.
-- TXT records injected via ACME are ephemeral (in-memory only); they survive server restart only if re-presented.
-- Only `_acme-challenge.*` names whose parent zone is served by dnsd are accepted.
-
-### Config examples
-
-Two ready-to-use server config examples are available:
-
-- `etc/dnsd/examples/server.prod.hcl`: bind on 53 with query/transfer ACL examples and weighted Google/Cloudflare groups
-- `etc/dnsd/examples/server.lab.hcl`: local lab profile (127.0.0.1:8053) with a single upstream group
+- `dnsd` stores the tokens in `acme-tokens/`, inside its configuration directory. File names contain the tokens: keep that directory private, backups included.
+- The API is plain HTTP. Bind `acme.addr` to `127.0.0.1` when the ACME client is on the same machine.
+- TXT records added through this API are held in memory only: a restart loses them, and the client must add them again.
+- Only `_acme-challenge.*` names inside a zone served by `dnsd` are accepted.
+- While a challenge is present, its name exists, and so do the names above it: a `*` record no longer answers for them.
 
 ### OpenPubkey/OIDC-style certificate auth
 
@@ -256,39 +258,34 @@ This provides practical OpenPubkey/OIDC-style authorization using SSH certificat
 
 ## dnsctl client
 
-`dnsctl` now lives in its own project at `~/dnsctl` with its own README, tests,
-and CI workflow.
+[`dnsctl`](https://github.com/go-net-dns/dnsctl) is a separate project. Its
+[releases](https://github.com/go-net-dns/dnsctl/releases) provide binaries.
 
 ## Usage
 
+With Go alone:
+
 ```sh
-# Validate config
-task validate
+# Build the binary
+go build -o bin/dnsd .
 
-# Run server
-task run
+# Validate the example configuration
+bin/dnsd validate --config-dir etc/dnsd
 
-# Build binary → bin/dnsd
-task build
+# Run the server
+bin/dnsd run --config-dir etc/dnsd
+```
 
-# Build client binary (standalone project)
-cd ~/dnsctl && go build -o dnsctl .
+`task build`, `task validate` and `task run` do the same through [pkgx](https://pkgx.sh/).
 
-# Submit dynamic payload (signed via ssh-agent) via dnsctl
-~/dnsctl/dnsctl dyndns submit --file ./update.hcl
+Dynamic updates, with `dnsctl`:
 
-# Submit dynamic payload with explicit key
-~/dnsctl/dnsctl dyndns submit --file ./update.hcl --ssh-key ~/.ssh/id_ed25519
+```sh
+# Submit a payload, signed through ssh-agent
+dnsctl dyndns submit --file ./update.hcl
 
-# Create ACME per-record token
-~/dnsctl/dnsctl acme token create --fqdn example.com.
-
-# Create ACME wildcard token (for *.example.com)
-~/dnsctl/dnsctl acme token create --fqdn '*.example.com.'
-
-# List / revoke tokens
-~/dnsctl/dnsctl acme token list
-~/dnsctl/dnsctl acme token revoke --token <token>
+# Submit a payload, signed with a given key
+dnsctl dyndns submit --file ./update.hcl --ssh-key ~/.ssh/id_ed25519
 ```
 
 ## Dependencies
