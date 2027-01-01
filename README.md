@@ -2,18 +2,22 @@
 
 An authoritative DNS server configured via HCL files.
 
-[![Renovate enabled](https://img.shields.io/badge/renovate-enabled-brightgreen?logo=renovatebot)](https://renovateapp.com/)
 [![Renovate](https://img.shields.io/badge/dependencies-Renovate-blue?logo=renovatebot)](https://github.com/renovatebot/renovate)
 
 ## Configuration
 
-Config files live in `etc/dnsd/`. Three kinds of files are scanned:
+`dnsd` reads its configuration from the directory given by `--config-dir` (default: the current directory). [`etc/dnsd/dnsd.hcl`](etc/dnsd/dnsd.hcl) is a minimal example that passes `dnsd validate`. Relative paths inside the configuration, such as `authorized_keys_file`, start from the directory `dnsd` is run in.
+
+The full documentation is at <https://go-net-dns.github.io/docs/dnsd/>.
+
+These files are read from the configuration directory:
 
 | Pattern | Purpose |
 |---|---|
 | `*.hcl` | Variable definitions, records, zones, server config |
 | `*.vars.hcl` | Variable value overrides (higher priority than `default`) |
 | `dyndns/*.hcl.b64` | Dynamic record payloads (base64-encoded HCL) loaded at startup |
+| `acme-tokens/*.json` | Tokens of the [ACME API](#acme-dns-01-challenge-server), written by `dnsd` and loaded at startup |
 
 Environment variables prefixed with `DNSD_` take the highest priority (e.g. `DNSD_PORT_OCI=9999`).
 
@@ -59,6 +63,7 @@ server {
 			group "system" {
 				weight = 20
 				endpoint {
+					addr            = "" # required, and empty with system_resolver
 					system_resolver = true
 					percent         = 100
 				}
@@ -96,9 +101,14 @@ server {
 }
 ```
 
-Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory.
-Authentication is done with an SSH signature over the raw HCL payload; the corresponding public key must be present in `authorized_keys_file`.
+Dynamic payloads accepted by gRPC are persisted into `dyndns/*.hcl.b64` and immediately applied in memory. An accepted update is on disk before the reply is sent, and updates load at startup in the order they were accepted. If one does not load, `dnsd` does not start and the error names its file.
+An update can only change the zones declared in the configuration files, or zones below them: any other zone is refused, and so is a record whose label is a full name (ending with a dot) outside them. **Before upgrading**, check the updates already stored: if one holds such a zone or record, `dnsd` does not start and the error names its file. Declare the zone in the configuration files, or remove that file. The same happens if you later remove a zone from the configuration files while stored updates still use it.
+Names are compared without regard to the case of ASCII letters, and with their escapes read (RFC 1035, section 5.1): `\108ab.example.com.` is `lab.example.com.`. In HCL, write the backslash twice. **Before upgrading** from a version that compared names as written, check any name with an escape or a non-ASCII capital: two spellings of one name are now one name, and `É` is no longer the same as `é`.
+A record's label only has to be unique within its own payload: two payloads can both hold `record "api"`, for two zones or to give one name several addresses. A zone can only list records of its own payload, and a zone of the configuration files only records of those files.
+Authentication is done with an SSH signature over the raw HCL payload; the corresponding public key must be present in `authorized_keys_file`, unless the client presents an [SSH certificate](#openpubkeyoidc-style-certificate-auth).
+An RSA key must sign with `rsa-sha2-256` or `rsa-sha2-512` (RFC 8332). `dnsd` refuses the older `ssh-rsa` algorithm, which uses SHA-1, in requests and in the signature of a certificate. **Before upgrading** from a version that accepted it, check that your clients use SHA-2: `dnsctl` does since `v0.0.4`. RSA keys and the `authorized_keys` file stay the same, but a certificate signed with `ssh-rsa` has to be issued again.
 Keys should be stored in a separate `authorized_keys` file (not inline in HCL config).
+`server.grpc` requires `allow` / `deny` (same ACL semantics as other listeners).
 
 ### Prometheus metrics
 
@@ -115,7 +125,7 @@ Exposed metrics include DNS question/response counters and dynamic gRPC submissi
 
 `server.health` is required and exposes two HTTP endpoints:
 
-- readiness (`readiness_path`, default `/readyz`): returns `200` when upstreams are available, `503` otherwise
+- readiness (`readiness_path`, default `/readyz`): returns `200` when every upstream is available, `503` as soon as one is down
 - liveness (`liveness_path`, default `/healthz`): returns `200` when process is alive
 
 `allow` / `deny` are required on `server.health` (same ACL semantics as other listeners).
@@ -127,30 +137,59 @@ Each `bind` listens on both UDP and TCP and must define separate ACLs for standa
 
 Entries accept CIDR prefixes or single IPv4/IPv6 addresses. `allow` and `deny` must both be specified (use `[]` when empty). Evaluation order is always `deny` first, then `allow`. If `allow` is empty, clients are allowed unless explicitly denied. A rejected client receives `REFUSED`.
 
-AXFR and IXFR are served over TCP. IXFR currently falls back to a full zone transfer when the client serial is older than the current SOA serial, and returns the current SOA only when no change is needed.
+AXFR and IXFR are served over TCP, for zones that have an `SOA` record; without one, the answer is `SERVFAIL`. IXFR returns the current SOA alone when the client serial equals the current SOA serial. For any other serial, older or newer, it currently sends the full zone.
 
-`endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`.
+When `dnsd` also serves a zone below the transferred one, the transfer holds only the `NS` records at the top of that zone and the addresses of the name servers they point to. Transfer the zone below separately to get its records.
+
+**Before upgrading** from a version that sent the records of the zones below as well: a secondary server that copies only the parent zone stops receiving them. Make it copy each zone it must answer for, then raise the serial of the parent zone. With an unchanged serial, a secondary server keeps its old copy.
+
+### Answers
+
+For a name in a served zone:
+
+- **The name has the requested type**: the records, with the authoritative answer (`AA`) bit.
+- **The name exists without that type**: an empty `NOERROR` answer, with `AA`. A name that only has names below it exists too.
+- **The name does not exist**: `NXDOMAIN`, with `AA`.
+- **The name is an alias (`CNAME`)**: the alias, then the records of its target when a served zone holds them. At most 8 aliases are followed.
+- **The name is delegated to another server**: a referral without `AA`, holding the `NS` records and the addresses known for these servers.
+
+Empty and `NXDOMAIN` answers carry the `SOA` record of the zone, which lets resolvers cache them (RFC 2308). Its TTL is the lower of the record's own TTL and its `minimum` field. Without `minimum`, that TTL is 0. A zone without an `SOA` record answers without one. In both cases these answers are not cached.
+
+A record named `*` answers for the names that do not exist below its parent (RFC 4592). It never answers for a name that exists, even when that name lacks the requested type.
+
+A query of type `ANY` gets an empty answer.
+
+**Before upgrading** from a version that answered every missing name with an empty `NOERROR`, check two kinds of records:
+
+- **`*` records**: they only matched the literal name `*`. They now answer for missing names.
+- **`NS` records below the top of a zone**: `dnsd` used to answer with the records it held at or below such a name. It now sends a referral instead, which hides them, ACME challenges included. If this server is meant to answer for these names, remove the `NS` records, or declare the name as a zone of its own and move its records there.
+
+### Upstreams
+
+Upstreams are asked only for the IPv4 addresses of SRV targets that have no local `A` record. They are also probed, for the readiness endpoint and to skip the ones that do not respond. Client queries for other names are not forwarded to them.
+
+`endpoint.system_resolver = true` expands to all nameservers from `/etc/resolv.conf`. `endpoint.addr` must still be written, as `addr = ""`.
 You can optionally set `endpoint.port` to override the resolver port for all expanded nameservers.
 
 `group.domains` is optional. When set, that upstream group is only considered for queried names inside those domains.
 
 ### ACME DNS-01 challenge server
 
-`server.acme` enables an HTTP API that lets Caddy (or any [libdns](https://github.com/libdns/libdns)-compatible client) present and clean up `_acme-challenge` TXT records for DNS-01 certificate issuance — without writing them to the zone file.
+`server.acme` enables an HTTP API that adds and removes `_acme-challenge` TXT records for DNS-01 certificate issuance, without writing them to the configuration files.
 
-Authentication uses **one token per DNS record** (created via `dnsctl`).
+This API is specific to `dnsd`: an ACME client needs a hook or a plugin that sends the requests below. The Caddy module [`caddy-dns/acmedns`](https://github.com/caddy-dns/acmedns) speaks another protocol and does not work with `dnsd`.
+
+Authentication uses **one token per DNS name**, created with [`dnsctl`](https://github.com/go-net-dns/dnsctl).
 
 ```hcl
 acme {
-  addr  = "127.0.0.1"   # keep on loopback when Caddy runs on the same host
+  addr  = "127.0.0.1" # keep on loopback when the ACME client runs on the same host
   port  = 9053
-  ttl   = 60            # optional TXT record TTL, default 60 s
-	allow = ["127.0.0.1", "::1"]
-	deny  = []
+  ttl   = 60          # optional TXT record TTL, default 60 s
+  allow = ["127.0.0.1", "::1"]
+  deny  = []
 }
 ```
-
-`server.grpc` requires `allow` / `deny` with the same ACL semantics.
 
 **Endpoints**
 
@@ -170,94 +209,95 @@ All mutating endpoints require `Authorization: Bearer <token>`.
 { "fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>" }
 ```
 
+dnsd reads at most 16 KiB of the body: a JSON object that does not end within them is refused with status 400 and `invalid_json`. A client has 10 seconds to send its whole request, and the same limit applies to the health and metrics listeners.
+
 **Per-record token workflow (recommended)**
 
 ```sh
-# Build client binary (standalone project)
-cd ~/dnsctl && go build -o dnsctl .
-
 # Create a token limited to _acme-challenge.example.com.
 # (connection settings are read from config file / env vars / flags)
-~/dnsctl/dnsctl acme token create --fqdn example.com.
+dnsctl acme token create --fqdn example.com.
 
 # Wildcard cert token (maps to _acme-challenge.example.com.)
-~/dnsctl/dnsctl acme token create --fqdn '*.example.com.'
+dnsctl acme token create --fqdn '*.example.com.'
 
-# List/revoke tokens
-~/dnsctl/dnsctl acme token list
-~/dnsctl/dnsctl acme token revoke --token <token>
+# List tokens, or revoke the one held in a file
+dnsctl acme token list
+dnsctl acme token revoke --token-file ./acme-token
 ```
 
-**Caddy configuration** (using the [`acme_dns`](https://github.com/caddy-dns/acmedns) module with the per-record token):
-```caddy
-tls {
-  dns acmedns http://127.0.0.1:9053 {
-		token <TOKEN_FROM_DNSCTL>
-  }
-}
-```
+If `revoke` reports that the token's file could not be deleted, or that the deletion could not be synced to disk, the server refuses the token but may load it again when it restarts: correct the cause, then run `revoke` again.
 
-Full example file: `etc/dnsd/examples/Caddyfile.acme-dnsctl.example`
+**Calling the API**
+
+Put the header `Authorization: Bearer <token>` in a file only you can read, here `acme-header`, so that the token does not appear on the command line:
+
+```sh
+# Add the challenge
+curl --fail -H @acme-header \
+  -d '{"fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>"}' \
+  http://127.0.0.1:9053/present
+
+# Remove it once the certificate is issued
+curl --fail -H @acme-header \
+  -d '{"fqdn": "_acme-challenge.example.com.", "value": "<challenge-token>"}' \
+  http://127.0.0.1:9053/cleanup
+```
 
 **Security notes**
 
 - Keep the `token` value secret; treat it like a password.
-- Bind `acme.addr` to `127.0.0.1` when Caddy is on the same machine.
-- TXT records injected via ACME are ephemeral (in-memory only); they survive server restart only if re-presented.
-- Only `_acme-challenge.*` names whose parent zone is served by dnsd are accepted.
+- `dnsd` stores the tokens in `acme-tokens/`, inside its configuration directory. File names contain the tokens: keep that directory private, backups included.
+- The API is plain HTTP. Bind `acme.addr` to `127.0.0.1` when the ACME client is on the same machine.
+- TXT records added through this API are held in memory only: a restart loses them, and the client must add them again.
+- Only `_acme-challenge.*` names inside a zone served by `dnsd` are accepted.
+- While a challenge is present, its name exists, and so do the names above it: a `*` record above them no longer answers for them, nor for the missing names below them.
 
-### Config examples
+### OpenPubkey/OIDC-style certificate auth
 
-Two ready-to-use server config examples are available:
+In addition to raw SSH public keys (`authorized_keys_file`), `dnsd` also supports
+SSH user certificate authentication for dynamic/ACME gRPC requests.
 
-- `etc/dnsd/examples/server.prod.hcl`: bind on 53 with query/transfer ACL examples and weighted Google/Cloudflare groups
-- `etc/dnsd/examples/server.lab.hcl`: local lab profile (127.0.0.1:8053) with a single upstream group
+Current behavior:
 
-### OpenPubkey certificates (OIDC email)
+- trust one or more user CAs via `trusted_user_ca_keys_file`
+- validate submitted SSH user certificates against trusted CAs, and refuse those signed with `ssh-rsa` (SHA-1)
+- extract email identities from certificate principals / key ID
+- enforce allowlists via `authorized_emails_file` (exact email and domain rules)
+- evaluate optional group expressions from certificate extensions (including OIDC/OpenPubkey-style group keys)
 
-Current auth supports raw SSH public keys from `authorized_keys_file`.
-OpenPubkey certificate-based authorization by OIDC email is a good next step and can be added by:
-
-- trusting one or more CA keys,
-- validating SSH certificates on submit,
-- extracting OIDC-linked email from certificate identity,
-- checking that email against an allowlist.
+This provides practical OpenPubkey/OIDC-style authorization using SSH certificates.
 
 ## dnsctl client
 
-`dnsctl` now lives in its own project at `~/dnsctl` with its own README, tests,
-and CI workflow.
+[`dnsctl`](https://github.com/go-net-dns/dnsctl) is a separate project. Its
+[releases](https://github.com/go-net-dns/dnsctl/releases) provide binaries.
 
 ## Usage
 
+With Go alone:
+
 ```sh
-# Validate config
-task validate
+# Build the binary
+go build -o bin/dnsd .
 
-# Run server
-task run
+# Validate the example configuration
+bin/dnsd validate --config-dir etc/dnsd
 
-# Build binary → bin/dnsd
-task build
+# Run the server
+bin/dnsd run --config-dir etc/dnsd
+```
 
-# Build client binary (standalone project)
-cd ~/dnsctl && go build -o dnsctl .
+`task build`, `task validate` and `task run` do the same through [pkgx](https://pkgx.sh/).
 
-# Submit dynamic payload (signed via ssh-agent) via dnsctl
-~/dnsctl/dnsctl dyndns submit --file ./update.hcl
+Dynamic updates, with `dnsctl`:
 
-# Submit dynamic payload with explicit key
-~/dnsctl/dnsctl dyndns submit --file ./update.hcl --ssh-key ~/.ssh/id_ed25519
+```sh
+# Submit a payload, signed through ssh-agent
+dnsctl dyndns submit --file ./update.hcl
 
-# Create ACME per-record token
-~/dnsctl/dnsctl acme token create --fqdn example.com.
-
-# Create ACME wildcard token (for *.example.com)
-~/dnsctl/dnsctl acme token create --fqdn '*.example.com.'
-
-# List / revoke tokens
-~/dnsctl/dnsctl acme token list
-~/dnsctl/dnsctl acme token revoke --token <token>
+# Submit a payload, signed with a given key
+dnsctl dyndns submit --file ./update.hcl --ssh-key ~/.ssh/id_ed25519
 ```
 
 ## Dependencies
