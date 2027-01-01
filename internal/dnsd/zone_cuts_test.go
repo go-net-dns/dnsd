@@ -166,6 +166,41 @@ func TestTransferWithoutChildZonesReadsNoLabel(t *testing.T) {
 	}
 }
 
+// The search for a child stops at the zone: a name above it is never a child.
+func TestChildStopsAtTheZone(t *testing.T) {
+	cuts := zoneCuts{zone: "lab.example.com.", children: map[string]bool{
+		"example.com.":          true,
+		"deep.lab.example.com.": true,
+	}}
+	for name, want := range map[string]string{
+		"lab.example.com.":          "",
+		"www.lab.example.com.":      "",
+		"www.deep.lab.example.com.": "deep.lab.example.com.",
+	} {
+		if got := cuts.child(name); got != want {
+			t.Errorf("child zone of %s: %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestTransferNeedsAnSOA(t *testing.T) {
+	cfg := transferConfig(t, []string{"example.com."}, "www.example.com. 60 IN A 192.0.2.1")
+	transfer := func(qtype uint16) (envelope *dns.Envelope, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				err = fmt.Errorf("panic: %v", r)
+			}
+		}()
+		return cfg.zoneTransferEnvelope("example.com.", qtype, 0)
+	}
+	for _, qtype := range []uint16{dns.TypeAXFR, dns.TypeIXFR} {
+		envelope, err := transfer(qtype)
+		if err == nil || !strings.Contains(err.Error(), "has no SOA record") || envelope != nil {
+			t.Errorf("%s without an SOA: %v, %v", dns.TypeToString[qtype], envelope, err)
+		}
+	}
+}
+
 func BenchmarkTransferWithoutChildZones(b *testing.B) {
 	records := []string{parentSOA}
 	for i := range 10_000 {
