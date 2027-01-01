@@ -18,6 +18,10 @@ import (
 
 const acmeDefaultTTL uint32 = 60
 
+// maxACMEBodyBytes bounds the body of /present and /cleanup: a DNS name and a
+// challenge value take a few hundred bytes.
+const maxACMEBodyBytes = 16 << 10
+
 // ACMETokenEntry is persisted on disk for each per-record token.
 type ACMETokenEntry struct {
 	Token string `json:"token"`
@@ -304,6 +308,9 @@ func newACMEHTTPHandler(runtime *RuntimeConfig) http.Handler {
 				writeACMEJSON(w, http.StatusUnauthorized, acmeUpdateResponse{Status: "unauthorized"})
 				return
 			}
+			// The token is checked against the name in the body, so the body is
+			// read before the client is known: bound it.
+			r.Body = http.MaxBytesReader(w, r.Body, maxACMEBodyBytes)
 			var req acmeUpdateRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				writeACMEJSON(w, http.StatusBadRequest, acmeUpdateResponse{Status: "invalid_json"})
@@ -364,25 +371,23 @@ func startACMEServer(runtime *RuntimeConfig, cfg *ACMEConfig, errCh chan<- error
 	logger := log.With().Str("addr", addr).Str("net", network).Logger()
 	logger.Info().Msg("starting acme dns listener")
 	baseHandler := newACMEHTTPHandler(runtime)
-	server := &http.Server{
-		Addr: addr,
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			allowed, aclErr := acl.allowsRemote(addrFromRemoteAddrString(r.RemoteAddr))
-			if aclErr != nil {
-				logger.Error().Err(aclErr).Str("remote", r.RemoteAddr).Msg("acme acl evaluation failed")
-				writeACMEJSON(w, http.StatusForbidden, acmeUpdateResponse{Status: "forbidden"})
-				return
-			}
-			if !allowed {
-				logger.Warn().Str("remote", r.RemoteAddr).Msg("acme request refused by acl")
-				writeACMEJSON(w, http.StatusForbidden, acmeUpdateResponse{Status: "forbidden"})
-				return
-			}
-			baseHandler.ServeHTTP(w, r)
-		}),
-	}
+	server := newHTTPServer(addr, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		allowed, aclErr := acl.allowsRemote(addrFromRemoteAddrString(r.RemoteAddr))
+		if aclErr != nil {
+			logger.Error().Err(aclErr).Str("remote", r.RemoteAddr).Msg("acme acl evaluation failed")
+			writeACMEJSON(w, http.StatusForbidden, acmeUpdateResponse{Status: "forbidden"})
+			return
+		}
+		if !allowed {
+			logger.Warn().Str("remote", r.RemoteAddr).Msg("acme request refused by acl")
+			writeACMEJSON(w, http.StatusForbidden, acmeUpdateResponse{Status: "forbidden"})
+			return
+		}
+		baseHandler.ServeHTTP(w, r)
+	}))
+	serve := listenAndServe
 	go func() {
-		errCh <- server.ListenAndServe()
+		errCh <- serve(server)
 	}()
 	return nil
 }
