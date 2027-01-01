@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -317,7 +318,7 @@ func TestTokenStorageSyncs(t *testing.T) {
 			t.Fatal(err)
 		}
 		failSync(t, acmeTokensDir(dir))
-		if err := cfg.revokeACMEToken(entry.Token); !errors.Is(err, errSync) {
+		if err := revoke(t, cfg, entry.Token); !errors.Is(err, errSync) {
 			t.Errorf("error = %v, want %v", err, errSync)
 		}
 		if len(cfg.ACMETokens) != 0 {
@@ -327,8 +328,116 @@ func TestTokenStorageSyncs(t *testing.T) {
 	t.Run("revoked token without a directory", func(t *testing.T) {
 		cfg := newConfig(t.TempDir())
 		cfg.ACMETokens["token"] = "_acme-challenge.example.com."
-		if err := cfg.revokeACMEToken("token"); err != nil {
+		if err := revoke(t, cfg, "token"); err != nil {
 			t.Error(err)
+		}
+	})
+}
+
+// revoke revokes a token and reports a panic as a failure of the test. It stops
+// the test then, because cfg.mu may still be locked.
+func revoke(t *testing.T, cfg *RuntimeConfig, token string) error {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("revocation panicked: %v", r)
+		}
+	}()
+	return cfg.revokeACMEToken(token)
+}
+
+// A revocation that failed can be tried again until the token is off the disk.
+func TestRevokeTokenAgain(t *testing.T) {
+	create := func(t *testing.T) (*RuntimeConfig, string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		cfg := &RuntimeConfig{ConfigDir: dir, ACMETokens: map[string]string{}}
+		entry, err := cfg.createACMEToken("example.com.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg, entry.Token, filepath.Join(acmeTokensDir(dir), entry.Token+".json")
+	}
+	finish := func(t *testing.T, cfg *RuntimeConfig, token string) {
+		t.Helper()
+		if err := revoke(t, cfg, token); err != nil {
+			t.Errorf("second revocation: %v", err)
+		}
+		if names := fileNames(t, acmeTokensDir(cfg.ConfigDir)); len(names) != 0 {
+			t.Errorf("files = %v, want none", names)
+		}
+		if err := revoke(t, cfg, token); err == nil || err.Error() != "token not found" {
+			t.Errorf("third revocation: %v, want token not found", err)
+		}
+	}
+	t.Run("file not deleted", func(t *testing.T) {
+		cfg, token, path := create(t)
+		// A directory that holds a file cannot be removed, even by root.
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(path, "held"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			var pathErr *fs.PathError
+			if err := revoke(t, cfg, token); !errors.As(err, &pathErr) || pathErr.Path != path {
+				t.Errorf("error = %v, want the error of the removal", err)
+			}
+			if len(cfg.ACMETokens) != 0 {
+				t.Error("the token is still accepted")
+			}
+		}
+		if err := os.Remove(filepath.Join(path, "held")); err != nil {
+			t.Fatal(err)
+		}
+		finish(t, cfg, token)
+	})
+	t.Run("directory not synced", func(t *testing.T) {
+		cfg, token, _ := create(t)
+		failSync(t, acmeTokensDir(cfg.ConfigDir))
+		if err := revoke(t, cfg, token); !errors.Is(err, errSync) {
+			t.Errorf("error = %v, want %v", err, errSync)
+		}
+		synced := failSync(t, "")
+		finish(t, cfg, token)
+		if !slices.Equal(*synced, []string{acmeTokensDir(cfg.ConfigDir)}) {
+			t.Errorf("synced = %v, want the directory of the tokens once", *synced)
+		}
+	})
+	t.Run("while another token is being stored", func(t *testing.T) {
+		cfg, token, path := create(t)
+		syncing, release := make(chan struct{}, 2), make(chan struct{})
+		syncDir = func(string) error {
+			syncing <- struct{}{}
+			<-release
+			return nil
+		}
+		t.Cleanup(func() { syncDir = syncDirectory })
+		created, revoked := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := cfg.createACMEToken("example.org.")
+			created <- err
+		}()
+		<-syncing
+		go func() { revoked <- cfg.revokeACMEToken(token) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for cfg.isACMETokenAllowed(token, "_acme-challenge.example.com.") {
+			if time.Now().After(deadline) {
+				t.Error("the token is accepted until the other one is stored")
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		close(release)
+		if err := <-created; err != nil {
+			t.Errorf("creation: %v", err)
+		}
+		if err := <-revoked; err != nil {
+			t.Errorf("revocation: %v", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("file of the token: %v, want none", err)
 		}
 	})
 }

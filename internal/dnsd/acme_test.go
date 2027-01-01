@@ -179,7 +179,7 @@ func TestLoadCreateRevokeACMETokens(t *testing.T) {
 	if loaded[entry.Token] != entry.FQDN {
 		t.Fatalf("unexpected loaded token map: %#v", loaded)
 	}
-	if err := rt.revokeACMEToken(entry.Token); err != nil {
+	if err := revoke(t, rt, entry.Token); err != nil {
 		t.Fatalf("revokeACMEToken failed: %v", err)
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
