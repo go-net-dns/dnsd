@@ -328,18 +328,19 @@ func TestTokenStorageSyncs(t *testing.T) {
 	t.Run("revoked token without a directory", func(t *testing.T) {
 		cfg := newConfig(t.TempDir())
 		cfg.ACMETokens["token"] = "_acme-challenge.example.com."
-		if err := cfg.revokeACMEToken("token"); err != nil {
+		if err := revoke(t, cfg, "token"); err != nil {
 			t.Error(err)
 		}
 	})
 }
 
-// revoke revokes a token and reports a panic as a failure of the test.
+// revoke revokes a token and reports a panic as a failure of the test. It stops
+// the test then, because cfg.mu may still be locked.
 func revoke(t *testing.T, cfg *RuntimeConfig, token string) error {
 	t.Helper()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("revocation panicked: %v", r)
+			t.Fatalf("revocation panicked: %v", r)
 		}
 	}()
 	return cfg.revokeACMEToken(token)
@@ -419,7 +420,7 @@ func TestRevokeTokenAgain(t *testing.T) {
 			created <- err
 		}()
 		<-syncing
-		go func() { revoked <- revoke(t, cfg, token) }()
+		go func() { revoked <- cfg.revokeACMEToken(token) }()
 		deadline := time.Now().Add(10 * time.Second)
 		for cfg.isACMETokenAllowed(token, "_acme-challenge.example.com.") {
 			if time.Now().After(deadline) {
