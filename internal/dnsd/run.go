@@ -296,7 +296,7 @@ type RuntimeConfig struct {
 	ConfigDir      string
 
 	// unrevoked holds the tokens no longer accepted whose files may still be
-	// on disk, so that their revocation can be tried again. storeMu guards it.
+	// on disk, so that their revocation can be tried again. mu guards it.
 	unrevoked map[string]struct{}
 
 	// names counts, for each name that exists, the additions at or below it,

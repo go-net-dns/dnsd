@@ -11,6 +11,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -401,6 +402,41 @@ func TestRevokeTokenAgain(t *testing.T) {
 		finish(t, cfg, token)
 		if !slices.Equal(*synced, []string{acmeTokensDir(cfg.ConfigDir)}) {
 			t.Errorf("synced = %v, want the directory of the tokens once", *synced)
+		}
+	})
+	t.Run("while another token is being stored", func(t *testing.T) {
+		cfg, token, path := create(t)
+		syncing, release := make(chan struct{}, 2), make(chan struct{})
+		syncDir = func(string) error {
+			syncing <- struct{}{}
+			<-release
+			return nil
+		}
+		t.Cleanup(func() { syncDir = syncDirectory })
+		created, revoked := make(chan error, 1), make(chan error, 1)
+		go func() {
+			_, err := cfg.createACMEToken("example.org.")
+			created <- err
+		}()
+		<-syncing
+		go func() { revoked <- revoke(t, cfg, token) }()
+		deadline := time.Now().Add(10 * time.Second)
+		for cfg.isACMETokenAllowed(token, "_acme-challenge.example.com.") {
+			if time.Now().After(deadline) {
+				t.Error("the token is accepted until the other one is stored")
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		close(release)
+		if err := <-created; err != nil {
+			t.Errorf("creation: %v", err)
+		}
+		if err := <-revoked; err != nil {
+			t.Errorf("revocation: %v", err)
+		}
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("file of the token: %v, want none", err)
 		}
 	})
 }

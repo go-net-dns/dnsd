@@ -217,7 +217,7 @@ dnsctl acme token list
 dnsctl acme token revoke --token-file ./acme-token
 ```
 
-If `revoke` reports that the token's file could not be deleted, the server refuses the token but may load it again when it restarts: correct the cause, then run `revoke` again.
+If `revoke` reports that the token's file could not be deleted, or that the deletion could not be synced to disk, the server refuses the token but may load it again when it restarts: correct the cause, then run `revoke` again.
 
 **Calling the API**
 
